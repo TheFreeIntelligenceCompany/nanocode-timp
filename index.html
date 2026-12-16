@@ -161,7 +161,7 @@
 
       <div class="step">
         <div class="step-head"><span class="num">1</span><h3 class="step-title">Install TIMP + optional nanocode harness &amp; create a local wallet</h3></div>
-        <p class="muted">Requires macOS or Linux with <code>git</code> and <code>curl</code>. Installs only into <code>~/.timp-open</code>, <code>~/.local/bin/timp-open</code>, optional <code>~/.local/bin/nc-timp</code> (macOS arm64), and creates a local Base Sepolia key at <code>~/.timp/wallet.key</code> (mode <code>0600</code>).</p>
+        <p class="muted">Requires macOS or Linux with <code>curl</code> (no Node/npm, no git, no sudo). Installs cleanly into <code>~/.timp/</code> (protocol + local wallet <code>wallet.key</code>, mode <code>0600</code>), <code>~/.local/bin/timp-open</code>, and optional <code>~/.local/bin/nc-timp</code> (macOS arm64).</p>
         <div class="code-wrap">
           <div class="code-head">
             <span>terminal</span>
@@ -254,7 +254,7 @@
       <details>
         <summary>What gets installed on my machine?</summary>
         <div>
-          <p>Everything lives in your home directory (no sudo, no FreePi, no Node/npm): <code>~/.timp-open</code> (TIMP Python proxy + DCAP verifier), <code>~/.local/bin/timp-open</code> (launcher), optional <code>~/.local/bin/nc-timp</code> (open-source <a href="https://github.com/TheFreeIntelligenceCompany/nanocode-timp" target="_blank" rel="noreferrer">nanocode-timp</a> fork), and local keys in <code>~/.timp/wallet.key</code> and <code>~/.timp/reader.key</code>.</p>
+          <p>Everything lives in your home directory (no sudo, no FreePi, no Node/npm): <code>~/.timp/</code> (TIMP protocol + local keys <code>wallet.key</code> and <code>reader.key</code>), <code>~/.local/bin/timp-open</code> (launcher), and optional <code>~/.local/bin/nc-timp</code> (open-source <a href="https://github.com/TheFreeIntelligenceCompany/nanocode-timp" target="_blank" rel="noreferrer">nanocode-timp</a> fork). Source: <a href="https://github.com/TheFreeIntelligenceCompany/tee-inference-marketplace-protocol" target="_blank" rel="noreferrer">tee-inference-marketplace-protocol</a>.</p>
         </div>
       </details>
       <details>

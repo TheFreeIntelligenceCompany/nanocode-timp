@@ -4,18 +4,16 @@
 #   2. Optional nc-timp (open-source nanocode terminal coding agent, macOS arm64)
 #   3. Local Base Sepolia testnet wallet at ~/.timp/wallet.key (mode 0600)
 #
-# No FreePi, no Node/npm, no sudo. Safe to re-run; never overwrites an existing
-# wallet. Installs only into your home folder:
-#   ~/.timp-open            TIMP protocol code + Python environment
+# No FreePi, no Node/npm, no git, no sudo. Safe to re-run; never overwrites an
+# existing wallet. Installs cleanly into:
+#   ~/.timp/                TIMP protocol, venv, and local wallet (wallet.key)
 #   ~/.local/bin/timp-open  the launcher you run afterwards
-#   ~/.local/bin/nc-timp    open-source nanocode harness (macOS arm64 binary)
-#   ~/.timp/wallet.key      your Base Sepolia testnet wallet (mode 0600)
+#   ~/.local/bin/nc-timp    open-source nanocode harness (macOS arm64, optional)
 set -euo pipefail
 
-REPO_URL="${TIMP_REPO_URL:-https://github.com/TheFreeIntelligenceCompany/tee-inference-marketplace-protocol.git}"
-REPO_BRANCH="${TIMP_REPO_BRANCH:-feat/phala-h100-verifiable-inference}"
+PROTOCOL_TAR_URL="${TIMP_PROTOCOL_TAR_URL:-https://github.com/TheFreeIntelligenceCompany/nanocode-timp/releases/download/v0.1.0-timp/timp-protocol-v0.1.0.tar.gz}"
 NC_RELEASE_URL="${TIMP_NC_RELEASE_URL:-https://github.com/TheFreeIntelligenceCompany/nanocode-timp/releases/download/v0.1.0-timp/nc-timp-darwin-arm64.tar.gz}"
-INSTALL_DIR="${TIMP_OPEN_DIR:-$HOME/.timp-open}"
+INSTALL_DIR="${TIMP_OPEN_DIR:-$HOME/.timp}"
 BIN_DIR="$HOME/.local/bin"
 LAUNCHER="$BIN_DIR/timp-open"
 WALLET_DIR="$HOME/.timp"
@@ -30,14 +28,7 @@ OS="$(uname -s)"
 ARCH="$(uname -m)"
 [[ "$OS" == Darwin || "$OS" == Linux ]] || die "macOS or Linux is required (detected: $OS)."
 
-missing=0
-if ! command -v curl >/dev/null 2>&1; then
-  echo "  - Missing: curl (install it with your OS package manager)" >&2; missing=1
-fi
-if ! git --version >/dev/null 2>&1; then
-  echo "  - Missing: git (macOS: run 'xcode-select --install'; Linux: install git)" >&2; missing=1
-fi
-(( missing == 0 )) || die "missing prerequisites (listed above)."
+command -v curl >/dev/null 2>&1 || die "curl is required (install it with your OS package manager)."
 
 mkdir -p "$BIN_DIR" "$WALLET_DIR"
 
@@ -51,14 +42,11 @@ if [[ -z "$UV_BIN" ]]; then
 fi
 [[ -x "$UV_BIN" ]] || die "uv could not be installed. See https://docs.astral.sh/uv/ and re-run."
 
-if [[ -d "$INSTALL_DIR/.git" ]]; then
-  git -C "$INSTALL_DIR" fetch --quiet --depth 1 origin "$REPO_BRANCH" \
-    && git -C "$INSTALL_DIR" checkout --quiet -f FETCH_HEAD
-else
-  git clone --quiet --depth 1 --branch "$REPO_BRANCH" "$REPO_URL" "$INSTALL_DIR"
-fi || die "could not download TIMP into $INSTALL_DIR.
-Check that you have access to $REPO_URL (if the repository is private, run 'gh auth login' or make it public) and check your internet connection.
-If $INSTALL_DIR exists and is not a git checkout, move it aside first."
+tmp_proto="$(mktemp /tmp/timp-protocol.XXXXXX.tar.gz)"
+curl -fsSL "$PROTOCOL_TAR_URL" -o "$tmp_proto" \
+  || { rm -f "$tmp_proto"; die "could not download TIMP protocol tarball from $PROTOCOL_TAR_URL. Check your internet connection."; }
+tar -xzf "$tmp_proto" -C "$INSTALL_DIR"
+rm -f "$tmp_proto"
 
 (cd "$INSTALL_DIR/protocol" && "$UV_BIN" sync --quiet --extra dcap) \
   || die "the Python environment in $INSTALL_DIR/protocol could not be built (see the uv error above)."
