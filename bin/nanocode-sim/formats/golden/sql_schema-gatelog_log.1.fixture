@@ -1,0 +1,17 @@
+sql_schema gatelog_log 1
+sqlite
+  CREATE TABLE IF NOT EXISTS nanocode_formats (component TEXT PRIMARY KEY, version INTEGER NOT NULL) WITHOUT ROWID
+  INSERT INTO nanocode_formats (component, version) VALUES (?1, CAST(?2 AS INTEGER)) ON CONFLICT (component) DO UPDATE SET version = excluded.version -- gatelog_log, 1
+postgres
+  CREATE TABLE IF NOT EXISTS nanocode_formats (component TEXT PRIMARY KEY, version BIGINT NOT NULL)
+  CREATE TABLE IF NOT EXISTS mws_log_owner (session BIGINT PRIMARY KEY, epoch BIGINT NOT NULL, id TEXT NOT NULL)
+  CREATE TABLE IF NOT EXISTS mws_log (session BIGINT NOT NULL, seq BIGINT NOT NULL, body BYTEA NOT NULL, templates BYTEA[], PRIMARY KEY (session, seq)) WITH (fillfactor = 100, toast_tuple_target = 8160)
+  ALTER TABLE mws_log ALTER COLUMN body SET STORAGE EXTERNAL
+  CREATE TABLE IF NOT EXISTS mws_log_base (session BIGINT NOT NULL, seq BIGINT NOT NULL, PRIMARY KEY (session, seq)) WITH (fillfactor = 100)
+  CREATE TABLE IF NOT EXISTS mws_log_chunk (session BIGINT NOT NULL, seq BIGINT NOT NULL, ord INTEGER NOT NULL, hash BYTEA NOT NULL, body BYTEA NOT NULL, PRIMARY KEY (session, seq, ord)) WITH (fillfactor = 100, toast_tuple_target = 8160)
+  ALTER TABLE mws_log_chunk ALTER COLUMN body SET STORAGE EXTERNAL
+  CREATE TABLE IF NOT EXISTS mws_log_template (digest BYTEA PRIMARY KEY, body BYTEA NOT NULL)
+  ALTER TABLE mws_log_template ALTER COLUMN body SET STORAGE EXTERNAL
+  CREATE OR REPLACE FUNCTION mws_log_fence(s bigint, e bigint) RETURNS boolean LANGUAGE plpgsql VOLATILE AS $fence$ BEGIN IF current_setting('transaction_isolation') <> 'read committed' THEN RAISE EXCEPTION 'mws_log_fence: a gate fences only under read committed, not %', current_setting('transaction_isolation'); END IF; PERFORM pg_advisory_xact_lock_shared(s); RETURN EXISTS (SELECT 1 FROM mws_log_owner o WHERE o.session = s AND o.epoch = e); END $fence$
+  CREATE OR REPLACE FUNCTION mws_log_claim(s bigint, who text, f bigint) RETURNS TABLE (claimed bigint, last_seq bigint, root_seq bigint) LANGUAGE plpgsql VOLATILE AS $claim$ BEGIN IF NOT EXISTS (SELECT 1 FROM nanocode_formats n WHERE n.component = 'gatelog_log' AND n.version = f) THEN RAISE EXCEPTION 'mws_log_claim: the gatelog_log format is not %', f; END IF; PERFORM pg_advisory_xact_lock(s); INSERT INTO mws_log_owner AS o (session, epoch, id) VALUES (s, 1, who) ON CONFLICT (session) DO UPDATE SET epoch = o.epoch + 1 WHERE o.id = excluded.id RETURNING o.epoch INTO claimed; IF claimed IS NULL THEN RETURN; END IF; SELECT coalesce(max(l.seq), 0) INTO last_seq FROM mws_log l WHERE l.session = s; SELECT coalesce(max(b.seq), 0) INTO root_seq FROM mws_log_base b WHERE b.session = s; RETURN NEXT; END $claim$
+  INSERT INTO nanocode_formats (component, version) VALUES ($1::text, CAST($2::text AS BIGINT)) ON CONFLICT (component) DO UPDATE SET version = excluded.version -- gatelog_log, 1

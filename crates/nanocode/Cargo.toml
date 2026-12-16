@@ -1,0 +1,90 @@
+[package]
+autotests = false
+autobenches = false
+name = "nanocode"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Public composition and builders for the Nanocode Rust agent crates"
+
+[package.metadata.docs.rs]
+rustdoc-args = ["-D", "warnings"]
+
+[dependencies]
+nanocode-platform.workspace = true
+nanocode-process-contracts.workspace = true
+nanocode-agent = { workspace = true, default-features = false }
+nanocode-tools.workspace = true
+nanocode-tool-host.workspace = true
+nanocode-backend-claude = { workspace = true }
+nanocode-gatelog.workspace = true
+nanocode-gates.workspace = true
+nanocode-agent-config.workspace = true
+nanocode-agent-core.workspace = true
+nanocode-code-mode = { path = "../runtime/code-mode", version = "1.0.0", optional = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+nanocode-process.workspace = true
+nanocode-store-sqlite.workspace = true
+nanocode-computer = { workspace = true, optional = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+nanocode-io.workspace = true
+serde_json.workspace = true
+nanocode-home.workspace = true
+nanocode-sync.workspace = true
+nanocode-executor.workspace = true
+nanocode-store-sql = { path = "../integrations/store-sql" }
+
+[target.'cfg(all(unix, not(target_family = "wasm")))'.dev-dependencies]
+nanocode-psh.workspace = true
+nanocode-psh-embedded.workspace = true
+psh.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+nanocode-sys.workspace = true
+
+[target.'cfg(not(nanocode_gates_only))'.dependencies]
+nanocode-agent-host.workspace = true
+nanocode-durability = { workspace = true }
+nanocode-mcp-events.workspace = true
+nanocode-scope.workspace = true
+nanocode-subagents = { workspace = true, optional = true }
+nanocode-tool-runtime.workspace = true
+nanocode-turnlog.workspace = true
+nanocode-log-query-runtime = { workspace = true, optional = true }
+
+[target.'cfg(not(nanocode_claude_only))'.dependencies]
+nanocode-backend-codex-client = { workspace = true, optional = true }
+nanocode-backend-codex = { workspace = true, optional = true }
+
+[target.'cfg(not(any(nanocode_claude_only, nanocode_claude_codex_only)))'.dependencies]
+nanocode-backend-antigravity = { workspace = true, optional = true }
+nanocode-backend-pi = { workspace = true, optional = true }
+
+[features]
+default = ["antigravity", "code-mode", "codex", "local-cells", "cua", "log-query", "pi", "subagents"]
+log-query = ["dep:nanocode-log-query-runtime"]
+antigravity = ["dep:nanocode-backend-antigravity"]
+codex = ["dep:nanocode-backend-codex", "dep:nanocode-backend-codex-client"]
+pi = ["dep:nanocode-backend-pi"]
+subagents-lite = ["nanocode-agent/full", "dep:nanocode-subagents"]
+subagents = ["subagents-lite", "nanocode-subagents?/board"]
+code-mode = ["dep:nanocode-code-mode"]
+# Computer use: re-exports nanocode-computer and lets agents use it.
+cua = ["dep:nanocode-computer", "nanocode-agent-host/cua"]
+local-cells = ["code-mode", "nanocode-agent/local-cells", "nanocode-code-mode/local-cells"]
+
+[lints]
+workspace = true
+
+[lib]
+test = false
+doctest = false
+bench = false

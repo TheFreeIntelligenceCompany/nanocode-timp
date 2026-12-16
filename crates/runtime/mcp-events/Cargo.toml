@@ -1,0 +1,33 @@
+[package]
+name = "nanocode-mcp-events"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Durable MCP 2026-07-28 tasks and events drivers, state stores, sinks and SQL adapter"
+autotests = false
+autobenches = false
+
+[dependencies]
+nanocode-durability-core.workspace = true
+nanocode-http.workspace = true
+nanocode-mcp.workspace = true
+nanocode-mcp-http.workspace = true
+nanocode-platform.workspace = true
+nanocode-sync.workspace = true
+nanocode-trace.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+test = false
+doctest = false
+bench = false

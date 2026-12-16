@@ -1,0 +1,36 @@
+[package]
+name = "nanocode-schema"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Portable JSON Schema validation for Nanocode output contracts"
+autotests = false
+autobenches = false
+
+[features]
+default = ["format-idna", "unicode-regex"]
+format-idna = ["dep:unicode-normalization"]
+unicode-regex = ["dep:nanocode-compression"]
+
+[dependencies]
+nanocode-compression = { workspace = true, optional = true }
+nanocode-sys.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+nanocode-url.workspace = true
+unicode-normalization = { workspace = true, optional = true }
+memchr.workspace = true
+
+[build-dependencies]
+nanocode-compression.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+test = false
+doctest = false
+bench = false

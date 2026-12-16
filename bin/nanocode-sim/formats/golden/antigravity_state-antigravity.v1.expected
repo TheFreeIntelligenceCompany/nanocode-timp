@@ -1,0 +1,164 @@
+format antigravity.v1
+head 9ec414582ce8933c2461c1d69479f80a146273d9bfe52febb5721f9c9ebbb8ed
+hydrated 9ec414582ce8933c2461c1d69479f80a146273d9bfe52febb5721f9c9ebbb8ed
+reencoded as the current writer's
+transcript User("list files 0")
+transcript Reasoning("thinking 0")
+transcript Tool { call_id: "call-0", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-0", output: "file-0.txt", outcome: Completed }
+transcript User("list files 1")
+transcript Reasoning("thinking 1")
+transcript Tool { call_id: "call-1", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-1", output: "file-1.txt", outcome: Completed }
+transcript User("list files 2")
+transcript Reasoning("thinking 2")
+transcript Tool { call_id: "call-2", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-2", output: "file-2.txt", outcome: Completed }
+transcript User("list files 3")
+transcript Reasoning("thinking 3")
+transcript Tool { call_id: "call-3", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-3", output: "file-3.txt", outcome: Completed }
+transcript User("list files 4")
+transcript Reasoning("thinking 4")
+transcript Tool { call_id: "call-4", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-4", output: "file-4.txt", outcome: Completed }
+transcript User("list files 5")
+transcript Reasoning("thinking 5")
+transcript Tool { call_id: "call-5", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-5", output: "file-5.txt", outcome: Completed }
+transcript User("list files 6")
+transcript Reasoning("thinking 6")
+transcript Tool { call_id: "call-6", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-6", output: "file-6.txt", outcome: Completed }
+transcript User("list files 7")
+transcript Reasoning("thinking 7")
+transcript Tool { call_id: "call-7", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-7", output: "file-7.txt", outcome: Completed }
+transcript User("list files 8")
+transcript Reasoning("thinking 8")
+transcript Tool { call_id: "call-8", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-8", output: "file-8.txt", outcome: Completed }
+transcript User("list files 9")
+transcript Reasoning("thinking 9")
+transcript Tool { call_id: "call-9", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-9", output: "file-9.txt", outcome: Completed }
+transcript User("list files 10")
+transcript Reasoning("thinking 10")
+transcript Tool { call_id: "call-10", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-10", output: "file-10.txt", outcome: Completed }
+transcript User("list files 11")
+transcript Reasoning("thinking 11")
+transcript Tool { call_id: "call-11", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-11", output: "file-11.txt", outcome: Completed }
+transcript User("list files 12")
+transcript Reasoning("thinking 12")
+transcript Tool { call_id: "call-12", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-12", output: "file-12.txt", outcome: Completed }
+transcript User("list files 13")
+transcript Reasoning("thinking 13")
+transcript Tool { call_id: "call-13", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-13", output: "file-13.txt", outcome: Completed }
+transcript User("list files 14")
+transcript Reasoning("thinking 14")
+transcript Tool { call_id: "call-14", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-14", output: "file-14.txt", outcome: Completed }
+transcript User("list files 15")
+transcript Reasoning("thinking 15")
+transcript Tool { call_id: "call-15", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-15", output: "file-15.txt", outcome: Completed }
+transcript User("list files 16")
+transcript Reasoning("thinking 16")
+transcript Tool { call_id: "call-16", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-16", output: "file-16.txt", outcome: Completed }
+transcript User("list files 17")
+transcript Reasoning("thinking 17")
+transcript Tool { call_id: "call-17", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-17", output: "file-17.txt", outcome: Completed }
+transcript User("list files 18")
+transcript Reasoning("thinking 18")
+transcript Tool { call_id: "call-18", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-18", output: "file-18.txt", outcome: Completed }
+transcript User("list files 19")
+transcript Reasoning("thinking 19")
+transcript Tool { call_id: "call-19", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-19", output: "file-19.txt", outcome: Completed }
+transcript User("list files 20")
+transcript Reasoning("thinking 20")
+transcript Tool { call_id: "call-20", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-20", output: "file-20.txt", outcome: Completed }
+transcript User("list files 21")
+transcript Reasoning("thinking 21")
+transcript Tool { call_id: "call-21", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-21", output: "file-21.txt", outcome: Completed }
+transcript User("list files 22")
+transcript Reasoning("thinking 22")
+transcript Tool { call_id: "call-22", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-22", output: "file-22.txt", outcome: Completed }
+transcript User("list files 23")
+transcript Reasoning("thinking 23")
+transcript Tool { call_id: "call-23", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-23", output: "file-23.txt", outcome: Completed }
+transcript User("list files 24")
+transcript Reasoning("thinking 24")
+transcript Tool { call_id: "call-24", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-24", output: "file-24.txt", outcome: Completed }
+transcript User("list files 25")
+transcript Reasoning("thinking 25")
+transcript Tool { call_id: "call-25", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-25", output: "file-25.txt", outcome: Completed }
+transcript User("list files 26")
+transcript Reasoning("thinking 26")
+transcript Tool { call_id: "call-26", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-26", output: "file-26.txt", outcome: Completed }
+transcript User("list files 27")
+transcript Reasoning("thinking 27")
+transcript Tool { call_id: "call-27", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-27", output: "file-27.txt", outcome: Completed }
+transcript User("list files 28")
+transcript Reasoning("thinking 28")
+transcript Tool { call_id: "call-28", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-28", output: "file-28.txt", outcome: Completed }
+transcript User("list files 29")
+transcript Reasoning("thinking 29")
+transcript Tool { call_id: "call-29", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-29", output: "file-29.txt", outcome: Completed }
+transcript User("list files 30")
+transcript Reasoning("thinking 30")
+transcript Tool { call_id: "call-30", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-30", output: "file-30.txt", outcome: Completed }
+transcript User("list files 31")
+transcript Reasoning("thinking 31")
+transcript Tool { call_id: "call-31", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-31", output: "file-31.txt", outcome: Completed }
+transcript User("list files 32")
+transcript Reasoning("thinking 32")
+transcript Tool { call_id: "call-32", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-32", output: "file-32.txt", outcome: Completed }
+transcript User("list files 33")
+transcript Reasoning("thinking 33")
+transcript Tool { call_id: "call-33", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-33", output: "file-33.txt", outcome: Completed }
+transcript User("list files 34")
+transcript Reasoning("thinking 34")
+transcript Tool { call_id: "call-34", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-34", output: "file-34.txt", outcome: Completed }
+transcript User("list files 35")
+transcript Reasoning("thinking 35")
+transcript Tool { call_id: "call-35", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-35", output: "file-35.txt", outcome: Completed }
+transcript User("list files 36")
+transcript Reasoning("thinking 36")
+transcript Tool { call_id: "call-36", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-36", output: "file-36.txt", outcome: Completed }
+transcript User("list files 37")
+transcript Reasoning("thinking 37")
+transcript Tool { call_id: "call-37", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-37", output: "file-37.txt", outcome: Completed }
+transcript User("list files 38")
+transcript Reasoning("thinking 38")
+transcript Tool { call_id: "call-38", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-38", output: "file-38.txt", outcome: Completed }
+transcript User("list files 39")
+transcript Reasoning("thinking 39")
+transcript Tool { call_id: "call-39", name: "list_dir", arguments: "{\"path\":\".\"}", parent_call_id: None }
+transcript ToolResult { call_id: "call-39", output: "file-39.txt", outcome: Completed }

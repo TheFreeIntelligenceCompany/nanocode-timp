@@ -1,0 +1,31 @@
+[package]
+name = "nanocode-psh-utils"
+repository.workspace = true
+description = "psh's in-process utilities (ARCH.md \"psh-utils\")"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "psh_utils"
+
+[dependencies]
+# The utility API (psh_engine::util, D1081).
+psh-engine.workspace = true
+# The per-utility option tables the utilities check their parsers against (D1090).
+psh-classify.workspace = true
+# POSIX patterns: the parser behind the BRE/ERE translator and the leftmost-longest,
+# back-reference matcher where psh-pattern cannot answer (D1131).
+psh-regex.workspace = true
+psh-pattern.workspace = true
+# Byte and substring searches of the record readers.
+memchr = "2.8.3"
+nanocode-sys.workspace = true
+nanocode-compression.workspace = true
+nanocode-digest.workspace = true
+djs-libm.workspace = true
+
+[lints]
+workspace = true

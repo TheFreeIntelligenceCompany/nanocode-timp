@@ -1,0 +1,48 @@
+[package]
+name = "nanocode-agent-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Native agent defaults, durable process routing and runner lifecycle adapters"
+autotests = false
+autobenches = false
+
+[dependencies]
+nanocode-trace.workspace = true
+nanocode-agent.workspace = true
+nanocode-agent-core.workspace = true
+nanocode-durability.workspace = true
+nanocode-tool-host.workspace = true
+nanocode-tool-contracts.workspace = true
+nanocode-process-contracts.workspace = true
+nanocode-sync.workspace = true
+nanocode-gates.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+nanocode-computer = { workspace = true, optional = true }
+nanocode-computer-repl = { workspace = true, optional = true }
+nanocode-home.workspace = true
+nanocode-platform.workspace = true
+nanocode-gatelog.workspace = true
+nanocode-tool-runtime.workspace = true
+nanocode-process.workspace = true
+nanocode-executor.workspace = true
+
+[features]
+# Computer use (trycua cua-driver, an MCP server that speaks the computer
+# actions, and the browser extension). Off, the host offers no computer tools
+# and reports why.
+cua = ["dep:nanocode-computer", "dep:nanocode-computer-repl"]
+
+[lints]
+workspace = true
+
+[lib]
+test = false
+doctest = false
+bench = false

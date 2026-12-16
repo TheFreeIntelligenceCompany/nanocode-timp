@@ -1,0 +1,436 @@
+//! Parsing and processing for this form:
+//! ```ignore
+//! py_compile!(
+//!     // either:
+//!     source = "python_source_code",
+//!     // or
+//!     file = "file/path/relative/to/this/file",
+//!
+//!     // the mode to compile the code in
+//!     mode = "exec", // or "eval" or "single"
+//!     // the path put into the CodeObject, defaults to "frozen"
+//!     module_name = "frozen",
+//! )
+//! ```
+
+use crate::Diagnostic;
+use nanocode_macro_support::quote;
+use nanocode_macro_support::{
+    self, LitStr, Literal, Macro, ParseBuffer, ParseStream, Result as ParseResult, Spanned,
+};
+use nanocode_macro_support::{Span, Tokens};
+use rustpython_compiler_core::{Mode, bytecode::CodeObject, frozen};
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+enum CompilationSourceKind {
+    /// Source is a File (Path)
+    File { base: PathBuf, rel_path: PathBuf },
+    /// Direct Raw source code
+    SourceCode(String),
+    /// Source is a directory
+    Dir { base: PathBuf, rel_path: PathBuf },
+}
+
+struct CompiledModule {
+    code: CodeObject,
+    package: bool,
+}
+
+struct CompilationSource {
+    kind: CompilationSourceKind,
+    span: (Span, Span),
+}
+
+/// Read a source file as text. A byte order mark belongs to the file's
+/// encoding rather than to the text, so it never reaches the compiler.
+fn read_source_file(path: &Path) -> std::io::Result<String> {
+    let mut source = fs::read_to_string(path)?;
+    if source.starts_with('\u{feff}') {
+        source.drain(..'\u{feff}'.len_utf8());
+    }
+    Ok(source)
+}
+
+pub trait Compiler {
+    fn compile(
+        &self,
+        source: &str,
+        mode: Mode,
+        module_name: &str,
+    ) -> Result<CodeObject, Box<dyn core::error::Error>>;
+}
+
+impl CompilationSource {
+    fn compile_string<D: core::fmt::Display, F: FnOnce() -> D>(
+        &self,
+        source: &str,
+        mode: Mode,
+        module_name: &str,
+        compiler: &dyn Compiler,
+        origin: F,
+    ) -> Result<CodeObject, Diagnostic> {
+        compiler.compile(source, mode, module_name).map_err(|err| {
+            Diagnostic::spans_error(
+                self.span,
+                format!("Python compile error from {}: {}", origin(), err),
+            )
+        })
+    }
+
+    fn compile(
+        &self,
+        mode: Mode,
+        module_name: &str,
+        compiler: &dyn Compiler,
+    ) -> Result<HashMap<String, CompiledModule>, Diagnostic> {
+        match &self.kind {
+            CompilationSourceKind::Dir { base, rel_path } => {
+                self.compile_dir(base, &base.join(rel_path), "", mode, compiler)
+            }
+            _ => Ok(core::iter::once((
+                module_name.to_string(),
+                CompiledModule {
+                    code: self.compile_single(mode, module_name, compiler)?,
+                    package: false,
+                },
+            ))
+            .collect()),
+        }
+    }
+
+    fn compile_single(
+        &self,
+        mode: Mode,
+        module_name: &str,
+        compiler: &dyn Compiler,
+    ) -> Result<CodeObject, Diagnostic> {
+        match &self.kind {
+            CompilationSourceKind::File { base, rel_path } => {
+                let path = base.join(rel_path);
+                let source = read_source_file(&path).map_err(|err| {
+                    Diagnostic::spans_error(
+                        self.span,
+                        format!("Error reading file {path:?}: {err}"),
+                    )
+                })?;
+                self.compile_string(&source, mode, module_name, compiler, || rel_path.display())
+            }
+            CompilationSourceKind::SourceCode(code) => self.compile_string(
+                &dedent(code),
+                mode,
+                module_name,
+                compiler,
+                || "string literal",
+            ),
+            CompilationSourceKind::Dir { .. } => {
+                unreachable!("Can't use compile_single with directory source")
+            }
+        }
+    }
+
+    fn compile_dir(
+        &self,
+        base: &Path,
+        path: &Path,
+        parent: &str,
+        mode: Mode,
+        compiler: &dyn Compiler,
+    ) -> Result<HashMap<String, CompiledModule>, Diagnostic> {
+        let mut code_map = HashMap::new();
+        let paths = fs::read_dir(path)
+            .or_else(|e| {
+                if cfg!(windows)
+                    && let Ok(real_path) = fs::read_to_string(path.canonicalize().unwrap())
+                {
+                    return fs::read_dir(real_path.trim());
+                }
+                Err(e)
+            })
+            .map_err(|err| {
+                Diagnostic::spans_error(self.span, format!("Error listing dir {path:?}: {err}"))
+            })?;
+        for path in paths {
+            let path = path.map_err(|err| {
+                Diagnostic::spans_error(self.span, format!("Failed to list file: {err}"))
+            })?;
+            let path = path.path();
+            let file_name = path.file_name().unwrap().to_str().ok_or_else(|| {
+                Diagnostic::spans_error(self.span, format!("Invalid UTF-8 in file name {path:?}"))
+            })?;
+            if path.is_dir() {
+                let nparent = if parent.is_empty() {
+                    file_name.to_string()
+                } else {
+                    format!("{parent}.{file_name}")
+                };
+                code_map.extend(self.compile_dir(base, &path, &nparent, mode, compiler)?);
+            } else if file_name.ends_with(".py") {
+                let stem = path.file_stem().unwrap().to_str().unwrap();
+                let is_init = stem == "__init__";
+                let module_name = if is_init {
+                    parent
+                } else if parent.is_empty() {
+                    stem
+                } else {
+                    &format!("{parent}.{stem}")
+                };
+
+                let compile_path = |src_path: &Path| {
+                    let source = read_source_file(src_path).map_err(|err| {
+                        Diagnostic::spans_error(
+                            self.span,
+                            format!("Error reading file {path:?}: {err}"),
+                        )
+                    })?;
+                    self.compile_string(&source, mode, module_name, compiler, || {
+                        path.strip_prefix(base).ok().unwrap_or(&path).display()
+                    })
+                };
+                let code = compile_path(&path).or_else(|e| {
+                    if cfg!(windows)
+                        && let Ok(real_path) = fs::read_to_string(path.canonicalize().unwrap())
+                    {
+                        let joined = path.parent().unwrap().join(real_path.trim());
+                        if joined.exists() {
+                            return compile_path(&joined);
+                        }
+                        return Err(e);
+                    }
+                    Err(e)
+                });
+
+                let code = match code {
+                    Ok(code) => code,
+                    Err(_)
+                        if stem.starts_with("badsyntax_")
+                            | parent.ends_with(".encoded_modules") =>
+                    {
+                        // TODO: handle with macro arg rather than hard-coded path
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
+
+                code_map.insert(
+                    module_name.to_string(),
+                    CompiledModule {
+                        code,
+                        package: is_init,
+                    },
+                );
+            }
+        }
+        Ok(code_map)
+    }
+}
+
+impl PyCompileArgs {
+    fn parse(input: Tokens, allow_dir: bool) -> Result<Self, Diagnostic> {
+        let mut module_name = None;
+        let mut mode = None;
+        let mut source: Option<CompilationSource> = None;
+        let mut crate_name = None;
+
+        fn assert_source_empty(
+            source: Option<&CompilationSource>,
+        ) -> Result<(), nanocode_macro_support::Error> {
+            if let Some(source) = source {
+                Err(nanocode_macro_support::Error::new(
+                    source.span.0,
+                    "Cannot have more than one source",
+                ))
+            } else {
+                Ok(())
+            }
+        }
+
+        let input = ParseBuffer::new(input);
+        let parse_arguments = |meta: nanocode_macro_support::NestedMeta<'_>| {
+            let ident = meta
+                .path
+                .get_ident()
+                .ok_or_else(|| meta.error("unknown arg"))?;
+            let check_str = || parse_str(meta.value()?);
+            let str_path = || {
+                let s = check_str()?;
+                let mut base_path = s
+                    .span()
+                    .local_file()
+                    .ok_or_else(|| err_span!(s, "filepath literal has no span information"))?;
+                base_path.pop();
+                Ok::<_, nanocode_macro_support::Error>((base_path, PathBuf::from(s.value())))
+            };
+            if ident == "mode" {
+                let s = check_str()?;
+                match s.value().parse() {
+                    Ok(mode_val) => mode = Some(mode_val),
+                    Err(e) => bail_span!(s, "{}", e),
+                }
+            } else if ident == "module_name" {
+                module_name = Some(check_str()?.value())
+            } else if ident == "source" {
+                assert_source_empty(source.as_ref())?;
+                let code = check_str()?.value();
+                source = Some(CompilationSource {
+                    kind: CompilationSourceKind::SourceCode(code),
+                    span: (ident.span(), meta.input.span()),
+                });
+            } else if ident == "file" {
+                assert_source_empty(source.as_ref())?;
+                let (base, rel_path) = str_path()?;
+                source = Some(CompilationSource {
+                    kind: CompilationSourceKind::File { base, rel_path },
+                    span: (ident.span(), meta.input.span()),
+                });
+            } else if ident == "dir" {
+                if !allow_dir {
+                    bail_span!(ident, "py_compile doesn't accept dir")
+                }
+
+                assert_source_empty(source.as_ref())?;
+                let (base, rel_path) = str_path()?;
+                source = Some(CompilationSource {
+                    kind: CompilationSourceKind::Dir { base, rel_path },
+                    span: (ident.span(), meta.input.span()),
+                });
+            } else if ident == "crate_name" {
+                let name = check_str()?.parse()?;
+                crate_name = Some(name);
+            } else {
+                return Err(meta.error("unknown attr"));
+            }
+            Ok(())
+        };
+        if !input.is_empty() {
+            nanocode_macro_support::parse_nested_meta(&input, parse_arguments)?;
+        }
+
+        let source = source.ok_or_else(|| {
+            nanocode_macro_support::Error::new(
+                Span::call_site(),
+                "Must have either file or source in py_compile!()/py_freeze!()",
+            )
+        })?;
+
+        Ok(Self {
+            source,
+            mode: mode.unwrap_or(Mode::Exec),
+            module_name: module_name.unwrap_or_else(|| "frozen".to_owned()),
+            crate_name: crate_name.unwrap_or_else(|| parse_quote!(::rustpython_vm)),
+        })
+    }
+}
+
+fn parse_str(input: ParseStream<'_>) -> ParseResult<LitStr> {
+    let span = input.span();
+    let start = input.position();
+    if let Ok(literal) = input.parse::<LitStr>() {
+        Ok(literal)
+    } else if let Ok(mac) = {
+        input.reset(start);
+        input.parse::<Macro>()
+    } {
+        Ok(LitStr::new(&mac.tokens.to_string(), mac.span()))
+    } else {
+        Err(nanocode_macro_support::Error::new(
+            span,
+            "Expected string or stringify macro",
+        ))
+    }
+}
+
+struct PyCompileArgs {
+    source: CompilationSource,
+    mode: Mode,
+    module_name: String,
+    crate_name: nanocode_macro_support::Path,
+}
+
+pub(crate) fn impl_py_compile(
+    input: Tokens,
+    compiler: &dyn Compiler,
+) -> Result<Tokens, Diagnostic> {
+    let args = PyCompileArgs::parse(input, false)?;
+
+    let crate_name = args.crate_name;
+    let code = args
+        .source
+        .compile_single(args.mode, &args.module_name, compiler)?;
+
+    let frozen = frozen::FrozenCodeObject::encode(&code);
+    let bytes = Literal::byte_string(&frozen.bytes);
+
+    let output = quote! {
+        #crate_name::frozen::FrozenCodeObject { bytes: &#bytes[..] }
+    };
+
+    Ok(output)
+}
+
+pub(crate) fn impl_py_freeze(input: Tokens, compiler: &dyn Compiler) -> Result<Tokens, Diagnostic> {
+    let args = PyCompileArgs::parse(input, true)?;
+
+    let crate_name = args.crate_name;
+    let code_map = args
+        .source
+        .compile(args.mode, &args.module_name, compiler)?;
+
+    // Encode in module name order: the map's iteration order changes from one compiler run to the
+    // next, which made the built wasm differ between builds of the same source.
+    let mut modules: Vec<_> = code_map.iter().collect();
+    modules.sort_by(|a, b| a.0.cmp(b.0));
+    let data = frozen::FrozenLib::encode(modules.into_iter().map(|(k, v)| {
+        let v = frozen::FrozenModule {
+            code: frozen::FrozenCodeObject::encode(&v.code),
+            package: v.package,
+        };
+        (&**k, v)
+    }));
+    let bytes = Literal::byte_string(&data.bytes);
+
+    let output = quote! {
+        #crate_name::frozen::FrozenLib::from_ref(#bytes)
+    };
+
+    Ok(output)
+}
+
+fn dedent(text: &str) -> String {
+    let mut prefix = "";
+    let mut lines = text.lines();
+    for line in &mut lines {
+        let indentation = line
+            .char_indices()
+            .find(|(_, character)| !character.is_whitespace())
+            .map_or(line.len(), |(index, _)| index);
+        if indentation < line.len() {
+            prefix = &line[..indentation];
+            break;
+        }
+    }
+    for line in &mut lines {
+        let shared = line
+            .char_indices()
+            .zip(prefix.chars())
+            .find(|((_, left), right)| left != right)
+            .map_or(line.len(), |((index, _), _)| index);
+        if shared < line.len() && shared < prefix.len() {
+            prefix = &line[..shared];
+        }
+    }
+    let mut result = String::new();
+    for line in text.lines() {
+        if line.starts_with(prefix) && line.chars().any(|character| !character.is_whitespace()) {
+            result.push_str(&line[prefix.len()..]);
+        }
+        result.push('\n');
+    }
+    if result.ends_with('\n') && !text.ends_with('\n') {
+        result.pop();
+    }
+    result
+}

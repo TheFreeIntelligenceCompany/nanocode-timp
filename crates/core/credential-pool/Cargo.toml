@@ -1,0 +1,21 @@
+[package]
+autotests = false
+autobenches = false
+name = "nanocode-credential-pool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A sticky credential pool that rotates across members on throttles and rejected logins"
+[dependencies]
+nanocode-digest.workspace = true
+nanocode-platform.workspace = true
+nanocode-trace.workspace = true
+[lints]
+workspace = true
+
+[lib]
+test = false
+doctest = false
+bench = false

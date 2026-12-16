@@ -1,0 +1,19 @@
+sql_schema gatelog_shard 2
+sqlite
+  CREATE TABLE IF NOT EXISTS nanocode_formats (component TEXT PRIMARY KEY, version INTEGER NOT NULL) WITHOUT ROWID
+  CREATE TABLE IF NOT EXISTS mws_shard (id INTEGER PRIMARY KEY, body BLOB NOT NULL, dir TEXT NOT NULL, tips BLOB)
+  CREATE TABLE IF NOT EXISTS mws_shard_session (session INTEGER PRIMARY KEY, id TEXT NOT NULL)
+  CREATE TABLE IF NOT EXISTS mws_shard_spill (row INTEGER NOT NULL, session INTEGER NOT NULL, piece INTEGER NOT NULL, body BLOB NOT NULL, PRIMARY KEY (row, session, piece)) WITHOUT ROWID
+  CREATE TABLE IF NOT EXISTS mws_template (digest BLOB PRIMARY KEY, body BLOB NOT NULL) WITHOUT ROWID
+  INSERT INTO nanocode_formats (component, version) VALUES (?1, CAST(?2 AS INTEGER)) ON CONFLICT (component) DO UPDATE SET version = excluded.version -- gatelog_shard, 1
+  DROP TABLE IF EXISTS mws_shard
+  DROP TABLE IF EXISTS mws_shard_spill
+  CREATE TABLE IF NOT EXISTS mws_shard_segment (seg INTEGER PRIMARY KEY, first INTEGER NOT NULL, opened INTEGER NOT NULL, state INTEGER NOT NULL)
+  CREATE TABLE IF NOT EXISTS mws_shard_pack (first INTEGER PRIMARY KEY, last INTEGER NOT NULL, seg INTEGER NOT NULL, name TEXT NOT NULL, at INTEGER NOT NULL, length INTEGER NOT NULL)
+  CREATE TABLE IF NOT EXISTS mws_shard_1 (id INTEGER PRIMARY KEY, body BLOB NOT NULL, dir TEXT NOT NULL, tips BLOB)
+  CREATE TABLE IF NOT EXISTS mws_shard_spill_1 (row INTEGER NOT NULL, session INTEGER NOT NULL, piece INTEGER NOT NULL, body BLOB NOT NULL, PRIMARY KEY (row, session, piece)) WITHOUT ROWID
+  INSERT INTO nanocode_formats (component, version) VALUES (?1, CAST(?2 AS INTEGER)) ON CONFLICT (component) DO UPDATE SET version = excluded.version -- gatelog_shard, 2
+postgres
+  CREATE TABLE IF NOT EXISTS nanocode_formats (component TEXT PRIMARY KEY, version BIGINT NOT NULL)
+  INSERT INTO nanocode_formats (component, version) VALUES ($1::text, CAST($2::text AS BIGINT)) ON CONFLICT (component) DO UPDATE SET version = excluded.version -- gatelog_shard, 1
+  INSERT INTO nanocode_formats (component, version) VALUES ($1::text, CAST($2::text AS BIGINT)) ON CONFLICT (component) DO UPDATE SET version = excluded.version -- gatelog_shard, 2

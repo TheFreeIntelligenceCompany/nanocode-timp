@@ -1,0 +1,53 @@
+[package]
+name = "nanocode-backend-codex"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Codex backend: agent driver, tools and durability over the Responses client"
+
+[package.metadata.docs.rs]
+rustdoc-args = ["-D", "warnings"]
+
+[dependencies]
+nanocode-http.workspace = true
+nanocode-agent-config.workspace = true
+nanocode-agent-core.workspace = true
+nanocode-backend-codex-client.workspace = true
+nanocode-code-mode.workspace = true
+nanocode-durability.workspace = true
+nanocode-durability-core.workspace = true
+nanocode-gatelog.workspace = true
+nanocode-gates.workspace = true
+nanocode-home.workspace = true
+nanocode-image.workspace = true
+nanocode-platform.workspace = true
+nanocode-process-contracts.workspace = true
+nanocode-sync.workspace = true
+nanocode-sys.workspace = true
+nanocode-tool-host.workspace = true
+nanocode-tools.workspace = true
+nanocode-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+nanocode-digest.workspace = true
+nanocode-trace.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+nanocode-io.workspace = true
+nanocode-process.workspace = true
+nanocode-tls.workspace = true
+nanocode-executor.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+test = true
+doctest = false
+bench = false

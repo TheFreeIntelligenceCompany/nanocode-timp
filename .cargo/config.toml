@@ -1,0 +1,6 @@
+[build]
+rustc-wrapper = "scripts/buildcache"
+
+[env]
+MACOSX_DEPLOYMENT_TARGET = "12.3"
+LIBSQLITE3_FLAGS = "-DHAVE_FDATASYNC=1"

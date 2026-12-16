@@ -1,0 +1,19 @@
+[package]
+name = "nanocode-psh-regex"
+repository.workspace = true
+description = "POSIX regular expressions (ERE and BRE, leftmost-longest, back-references) for psh"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Zero dependencies, no_std + alloc: used by the engine (`[[ =~ ]]`) and later by the
+# utilities, and it builds for wasm32-unknown-unknown.
+[lib]
+name = "psh_regex"
+
+[dependencies]
+
+[lints]
+workspace = true

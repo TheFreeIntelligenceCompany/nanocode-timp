@@ -1,0 +1,2242 @@
+use std::{
+    collections::HashMap,
+    fmt,
+    pin::pin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use crate::durability::facts::COMPLETION_REQUEST_PREFIX;
+#[cfg(feature = "full")]
+use nanocode_subagents::{AgentId, AgentUpdate, Restoration, ScopedAgentUpdate};
+use nanocode_sync::future::{Either, select};
+use nanocode_sync::{Atom, Mailbox, Signal, oneshot};
+use nanocode_tool_host::embedded::HostFuture;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::{
+    Agent, AgentEvents, AgentRuntime, DurableOutcome, EventSink, NanocodeError, PromptRequest,
+    SessionEvent, SessionEvents, SteerReceiptStatus, TurnControl, TurnResult,
+    durability::{SessionRecord, SessionStore, StoreError},
+    events::{
+        AGENT_EVENT_PROTOCOL_VERSION, AcceptedInput, AgentEvent, AgentEventKind, AgentEventTiming,
+    },
+    input::{Prompt, PromptInput},
+    session_log::{LoggedEvent, Replaced, Started, TurnRecord, TurnState, now},
+    stored_event::Stored,
+    turn_log::{Dispatch, EventLog, Guarded, Recording, TurnLog},
+};
+
+pub mod sim {
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[repr(u8)]
+    pub enum Mutation {
+        None,
+        OwnedRequestHeld,
+        OwnedCancelCloses,
+        PassEndSkipsSteerRead,
+        LatePassReplacesAnswer,
+        BlindRestart,
+        RejectedTurnRetries,
+        UnloggedCancelIgnored,
+        ResumeReplaysActive,
+    }
+
+    static MUTATION: AtomicU8 = AtomicU8::new(Mutation::None as u8);
+
+    pub fn mutate(mutation: Mutation) {
+        MUTATION.store(mutation as u8, Ordering::SeqCst);
+    }
+
+    #[must_use]
+    pub fn mutated(mutation: Mutation) -> bool {
+        MUTATION.load(Ordering::Relaxed) == mutation as u8
+    }
+}
+
+pub trait InboxHost: Send + Sync + 'static {
+    fn publish(&self, events: Vec<LoggedEvent>) -> HostFuture<'_, Result<(), String>>;
+
+    fn live_deltas(&self) -> bool {
+        false
+    }
+
+    fn live_progress(&self) -> bool {
+        false
+    }
+
+    fn publish_live(&self, _events: Vec<LoggedEvent>) -> HostFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn annotate(&self) -> Map<String, Value> {
+        Map::new()
+    }
+
+    fn finishing(&self, _request_id: &str) -> HostFuture<'_, Map<String, Value>> {
+        Box::pin(async { Map::new() })
+    }
+
+    fn place(&self, _session_id: &str, _hand: Option<&str>) {}
+
+    fn idle(&self) -> bool {
+        true
+    }
+
+    fn coalesce_deltas(&self) -> bool {
+        true
+    }
+
+    fn owns_completion_turns(&self) -> bool {
+        false
+    }
+
+    fn inputs<'a>(&'a self, _request_id: &'a str) -> HostFuture<'a, Result<Vec<String>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn input<'a>(
+        &'a self,
+        _request_id: &'a str,
+        _id: &'a str,
+    ) -> HostFuture<'a, Result<Prompt, String>> {
+        Box::pin(async { Err("this host gives a turn no inputs".to_owned()) })
+    }
+
+    fn wake<'a>(&'a self, _request_id: &'a str) -> HostFuture<'a, Wake> {
+        Box::pin(std::future::pending())
+    }
+
+    fn check<'a>(&'a self, _request_id: &'a str, _wake: Wake) -> HostFuture<'a, Option<Halt>> {
+        Box::pin(async { None })
+    }
+
+    fn passing<'a>(
+        &'a self,
+        _request_id: &'a str,
+        _pass: Option<&'a str>,
+    ) -> HostFuture<'a, Option<Prompt>> {
+        Box::pin(async { None })
+    }
+
+    fn next<'a>(
+        &'a self,
+        _request_id: &'a str,
+        _end: PassEnd,
+        _delivery: &'a Delivery,
+    ) -> HostFuture<'a, Next> {
+        Box::pin(async { Next::Done })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Wake {
+    Inputs,
+    Changed,
+    Tick,
+}
+
+pub enum Halt {
+    Stop(String),
+    Leave,
+}
+
+pub enum PassEnd {
+    Refused(NanocodeError),
+    Completed(TurnResult),
+    Failed(NanocodeError),
+    Stopped {
+        reason: String,
+        control: TurnControl,
+    },
+    Left {
+        control: TurnControl,
+    },
+}
+
+pub enum Next {
+    Pass {
+        request: PromptRequest,
+        read: Vec<String>,
+    },
+    Done,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Delivered {
+    Ungiven,
+    Accepted,
+    Read,
+}
+
+impl Delivered {
+    const fn next(self, to: Self) -> bool {
+        matches!(
+            (self, to),
+            (Self::Ungiven, Self::Accepted | Self::Read)
+                | (Self::Accepted, Self::Read | Self::Ungiven)
+        )
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Delivery(HashMap<String, Delivered>);
+
+impl Delivery {
+    fn of(&self, id: &str) -> Delivered {
+        self.0.get(id).copied().unwrap_or(Delivered::Ungiven)
+    }
+
+    fn mark(&mut self, id: &str, to: Delivered) -> bool {
+        let moved = self.of(id).next(to);
+        if moved {
+            self.0.insert(id.to_owned(), to);
+        }
+        moved
+    }
+
+    fn ended(&mut self) {
+        for delivered in self.0.values_mut() {
+            if *delivered == Delivered::Accepted {
+                *delivered = Delivered::Ungiven;
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn is_read(&self, id: &str) -> bool {
+        self.of(id) == Delivered::Read
+    }
+
+    #[must_use]
+    pub fn read(&self) -> Vec<String> {
+        self.with(|delivered| delivered == Delivered::Read)
+    }
+
+    #[must_use]
+    pub fn given(&self) -> Vec<String> {
+        self.with(|delivered| delivered != Delivered::Ungiven)
+    }
+
+    fn offer(&mut self, id: &str) {
+        self.0.entry(id.to_owned()).or_insert(Delivered::Ungiven);
+    }
+
+    fn unread(&self) -> Vec<String> {
+        let mut unread = self.with(|delivered| delivered != Delivered::Read);
+        unread.sort_unstable();
+        unread
+    }
+
+    fn with(&self, keep: impl Fn(Delivered) -> bool) -> Vec<String> {
+        self.0
+            .iter()
+            .filter(|(_, delivered)| keep(**delivered))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+}
+
+#[derive(Debug)]
+pub enum InboxError {
+    Store(StoreError),
+    Agent(NanocodeError),
+    Events(String),
+}
+
+impl fmt::Display for InboxError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Store(error) => error.fmt(formatter),
+            Self::Agent(error) => error.fmt(formatter),
+            Self::Events(error) => formatter.write_str(error),
+        }
+    }
+}
+
+impl std::error::Error for InboxError {}
+
+impl From<StoreError> for InboxError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
+impl From<NanocodeError> for InboxError {
+    fn from(error: NanocodeError) -> Self {
+        Self::Agent(error)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Driven {
+    Idle,
+    Busy,
+    Finished(TurnRecord),
+    Resumed(String),
+    Waiting(String),
+    Interrupted(String),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MovedQueued {
+    Moved,
+    NotQueued,
+    NotRunning,
+    Conflict,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Run {
+    Inbox,
+    Resumed,
+}
+
+#[derive(Clone, Default)]
+struct Request {
+    running: Option<Run>,
+    cancelled: bool,
+}
+
+#[derive(Clone, Default)]
+struct Requests {
+    requests: HashMap<String, Request>,
+    turns: HashMap<String, String>,
+    usage: HashMap<String, nanocode_agent_core::TurnUsage>,
+    cost_usd: HashMap<String, f64>,
+    holder: Option<String>,
+}
+
+impl Requests {
+    fn owner(&self, id: &str) -> String {
+        match &self.holder {
+            Some(holder) if id.starts_with(COMPLETION_REQUEST_PREFIX) => holder.clone(),
+            _ => id.to_owned(),
+        }
+    }
+
+    fn cancelled(&self, id: &str) -> bool {
+        self.requests
+            .get(id)
+            .is_some_and(|request| request.cancelled)
+    }
+
+    fn idle(&self) -> bool {
+        !self
+            .requests
+            .values()
+            .any(|request| request.running.is_some())
+    }
+
+    fn tidy(&mut self, id: &str) {
+        if self
+            .requests
+            .get(id)
+            .is_some_and(|request| request.running.is_none() && !request.cancelled)
+        {
+            self.requests.remove(id);
+        }
+    }
+
+    fn finished(&mut self, id: &str) {
+        self.usage.remove(id);
+        self.cost_usd.remove(id);
+        self.turns.retain(|_, request| request != id);
+        if let Some(request) = self.requests.get_mut(id) {
+            request.cancelled = false;
+        }
+        self.tidy(id);
+    }
+
+    fn resolve_owner(&self, attributed: Option<&str>, event_request_id: &str) -> Option<String> {
+        if let Some(id) = attributed {
+            return Some(id.to_owned());
+        }
+        if !event_request_id.is_empty() {
+            let mapped = self
+                .turns
+                .get(event_request_id)
+                .cloned()
+                .unwrap_or_else(|| self.owner(event_request_id));
+            if self.requests.contains_key(&mapped) {
+                return Some(mapped);
+            }
+        }
+        let mut running = self
+            .requests
+            .iter()
+            .filter(|(_, request)| request.running.is_some())
+            .map(|(id, _)| id);
+        if let Some(only) = running.next() {
+            if running.next().is_none() {
+                return Some(only.clone());
+            }
+        }
+        (!event_request_id.is_empty()).then(|| self.owner(event_request_id))
+    }
+
+    fn record_run_costs(&mut self, events: &[SessionEvent], request_ids: &[Option<String>]) {
+        for (event, request_id) in events.iter().zip(request_ids) {
+            #[allow(irrefutable_let_patterns)]
+        let SessionEvent::Agent { event, .. } = event else {
+                continue;
+            };
+            if !matches!(
+                event.kind,
+                AgentEventKind::RunCompleted | AgentEventKind::RunFailed
+            ) {
+                continue;
+            }
+            let Ok(payload) = serde_json::from_str::<RunCost>(event.payload.get()) else {
+                continue;
+            };
+            let Some(cost_usd) = payload.cost_usd.filter(|cost| cost.is_finite()) else {
+                continue;
+            };
+            if let Some(owner) = self.resolve_owner(request_id.as_deref(), &event.request_id) {
+                self.cost_usd.insert(owner, cost_usd);
+            }
+        }
+    }
+
+    fn attach_run_cost(&self, id: &str, state: TurnState, outcome: &mut Map<String, Value>) {
+        let has_estimated_cost = outcome
+            .get("ok")
+            .and_then(|ok| ok.get("usage"))
+            .and_then(|usage| usage.get("estimated_cost"))
+            .is_some();
+        if !outcome.contains_key("cost_usd")
+            && (!matches!(state, TurnState::Completed) || !has_estimated_cost)
+        {
+            if let Some(cost_usd) = self.cost_usd.get(id).copied() {
+                outcome.insert("cost_usd".into(), serde_json::json!(cost_usd));
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Admissions {
+    active: Atom<HashMap<String, Arc<Signal>>>,
+}
+
+impl Admissions {
+    async fn reserve(self: &Arc<Self>, id: &str) -> Admission {
+        let done = Arc::new(Signal::new());
+        loop {
+            let claimed = self.active.modify(|active| {
+                if let Some(ahead) = active.get(id) {
+                    return Err(Arc::clone(ahead));
+                }
+                active.insert(id.to_owned(), Arc::clone(&done));
+                Ok(())
+            });
+            match claimed {
+                Err(ahead) => ahead.wait().await,
+                Ok(()) => {
+                    return Admission {
+                        admissions: Arc::clone(self),
+                        id: id.to_owned(),
+                    };
+                }
+            }
+        }
+    }
+}
+
+struct Admission {
+    admissions: Arc<Admissions>,
+    id: String,
+}
+
+impl Admission {
+    async fn commit<T: Send + 'static>(
+        self,
+        work: HostFuture<'static, Result<T, InboxError>>,
+    ) -> Result<T, InboxError> {
+        let (reply, result) = oneshot::channel();
+        nanocode_platform::spawn(async move {
+            let outcome = work.await;
+            drop(self);
+            drop(reply.send(outcome));
+        });
+        result.await.map_err(|_| NanocodeError::AgentStopped)?
+    }
+}
+
+impl Drop for Admission {
+    fn drop(&mut self) {
+        self.admissions
+            .active
+            .update(|active| active.remove(&self.id))
+            .expect("an admission owns its reservation")
+            .fire();
+    }
+}
+
+enum Admitted {
+    Started(Started),
+    Steered(TurnRecord, LoggedEvent),
+    Waiting,
+    Missing,
+}
+
+struct Shared<L: ?Sized> {
+    log: Arc<L>,
+    host: Arc<dyn InboxHost>,
+    state: Atom<Requests>,
+    session_id: String,
+    streams: Mailbox<Vec<Stream>>,
+    delivery: Atom<Delivery>,
+    recording: AtomicBool,
+}
+
+impl<L: ?Sized> Shared<L> {
+    async fn steer(
+        &self,
+        agent: &Agent,
+        target: Option<&str>,
+        id: &str,
+        prompt: Prompt,
+    ) -> Result<bool, InboxError> {
+        for (request_id, control) in agent.turn_controls() {
+            if target.is_some_and(|target| target != request_id)
+                || self.state.read(|state| state.cancelled(&request_id))
+                || agent.is_request_cancelled(&request_id)
+            {
+                continue;
+            }
+            match control.steer_with_id(id.to_owned(), prompt.clone()).await {
+                Ok(()) => return Ok(true),
+                Err(NanocodeError::TurnNotSteerable | NanocodeError::TurnStopped) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(false)
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Streamed {
+    Assistant,
+    ToolInput,
+    Reasoning,
+}
+
+#[cfg(feature = "full")]
+type Scope = Option<(String, AgentId)>;
+#[cfg(not(feature = "full"))]
+type Scope = Option<(String, u64)>;
+
+enum Origin {
+    Agent {
+        timing: AgentEventTiming,
+        received_ns: u64,
+    },
+    #[cfg(feature = "full")]
+    Subagent {
+        detach: bool,
+        root_session_id: String,
+        id: AgentId,
+        parent: Option<AgentId>,
+    },
+}
+
+impl Origin {
+    fn of(event: SessionEvent) -> Result<(Self, AgentEvent), SessionEvent> {
+        match event {
+            SessionEvent::Agent {
+                event,
+                timing,
+                received_ns,
+            } => Ok((
+                Self::Agent {
+                    timing,
+                    received_ns,
+                },
+                event,
+            )),
+            #[cfg(feature = "full")]
+            SessionEvent::Subagent(ScopedAgentUpdate {
+                detach,
+                root_session_id,
+                update: AgentUpdate::Event { id, parent, event },
+            }) => Ok((
+                Self::Subagent {
+                    detach,
+                    root_session_id,
+                    id,
+                    parent,
+                },
+                event,
+            )),
+            #[cfg(feature = "full")]
+            event @ SessionEvent::Subagent(_) => Err(event),
+        }
+    }
+
+    fn event(&self, event: AgentEvent) -> SessionEvent {
+        match self {
+            Self::Agent {
+                timing,
+                received_ns,
+            } => SessionEvent::Agent {
+                event,
+                timing: *timing,
+                received_ns: *received_ns,
+            },
+            #[cfg(feature = "full")]
+            Self::Subagent {
+                detach,
+                root_session_id,
+                id,
+                parent,
+            } => SessionEvent::Subagent(ScopedAgentUpdate {
+                detach: *detach,
+                root_session_id: root_session_id.clone(),
+                update: AgentUpdate::Event {
+                    id: *id,
+                    parent: *parent,
+                    event,
+                },
+            }),
+        }
+    }
+}
+
+struct Stream {
+    scope: Scope,
+    kind: Streamed,
+    key: String,
+    origin: Origin,
+    offset: usize,
+    pending: Option<Pending>,
+}
+
+struct Pending {
+    event: AgentEvent,
+    text: String,
+}
+
+enum Role {
+    Delta(Scope, Streamed, String, String),
+    Final(Scope, Streamed, String),
+    Settled(Scope),
+    Boundary { scope: Scope, ends_run: bool },
+    Progress,
+    Other,
+}
+
+#[derive(Default, Deserialize)]
+struct StreamFields {
+    #[serde(default)]
+    item_id: Option<String>,
+    #[serde(default)]
+    call_id: Option<String>,
+    #[serde(default)]
+    model_call_index: Option<u64>,
+    #[serde(default)]
+    text: Option<String>,
+}
+
+fn role(event: &SessionEvent) -> Role {
+    let (scope, event) = match event {
+        SessionEvent::Agent { event, .. } => (None, event),
+        #[cfg(feature = "full")]
+        SessionEvent::Subagent(ScopedAgentUpdate {
+            root_session_id,
+            update: AgentUpdate::Event { id, event, .. },
+            ..
+        }) => (Some((root_session_id.clone(), *id)), event),
+        #[cfg(feature = "full")]
+        SessionEvent::Subagent(_) => return Role::Other,
+    };
+    let streamed = match event.kind {
+        AgentEventKind::AssistantDelta | AgentEventKind::AssistantMessage => Streamed::Assistant,
+        AgentEventKind::ToolInputDelta | AgentEventKind::ToolCall => Streamed::ToolInput,
+        AgentEventKind::ReasoningSummaryDelta => Streamed::Reasoning,
+        AgentEventKind::RunCompleted | AgentEventKind::RunFailed => {
+            return Role::Boundary {
+                scope,
+                ends_run: true,
+            };
+        }
+        AgentEventKind::RunError
+        | AgentEventKind::RunSteered
+        | AgentEventKind::ModelCallFailed
+        | AgentEventKind::ModelAttemptFailed
+        | AgentEventKind::ModelAttemptRetrying => {
+            return Role::Boundary {
+                scope,
+                ends_run: false,
+            };
+        }
+        AgentEventKind::ModelCallCompleted => return Role::Settled(scope),
+        AgentEventKind::ModelCallStarted | AgentEventKind::ModelAttemptStarted => {
+            return Role::Progress;
+        }
+        _ => return Role::Other,
+    };
+    let fields: StreamFields = serde_json::from_str(event.payload.get()).unwrap_or_default();
+    let key = match streamed {
+        Streamed::Assistant => fields.item_id,
+        Streamed::ToolInput => fields.call_id,
+        Streamed::Reasoning => fields.item_id.or_else(|| {
+            fields
+                .model_call_index
+                .map(|index| format!("model-call-{index}"))
+        }),
+    };
+    let Some(key) = key else {
+        return Role::Other;
+    };
+    match (event.kind, fields.text) {
+        (
+            AgentEventKind::AssistantDelta
+            | AgentEventKind::ToolInputDelta
+            | AgentEventKind::ReasoningSummaryDelta,
+            Some(text),
+        ) => Role::Delta(scope, streamed, key, text),
+        (
+            AgentEventKind::AssistantDelta
+            | AgentEventKind::ToolInputDelta
+            | AgentEventKind::ReasoningSummaryDelta,
+            None,
+        ) => Role::Other,
+        _ => Role::Final(scope, streamed, key),
+    }
+}
+
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+fn rewritten(
+    event: &AgentEvent,
+    text: Option<&str>,
+    offset: usize,
+) -> Result<AgentEvent, serde_json::Error> {
+    let mut fields: Map<String, Value> = serde_json::from_str(event.payload.get())?;
+    if let Some(text) = text {
+        fields.insert("text".into(), Value::String(text.to_owned()));
+    }
+    fields.insert("offset".into(), Value::from(offset));
+    let mut event = event.clone();
+    event.payload = serde_json::value::to_raw_value(&fields)?.into();
+    Ok(event)
+}
+
+fn stream(
+    streams: &mut Vec<Stream>,
+    scope: Scope,
+    kind: Streamed,
+    key: String,
+    text: &str,
+    event: SessionEvent,
+) -> Result<SessionEvent, serde_json::Error> {
+    let (origin, event) = match Origin::of(event) {
+        Ok(split) => split,
+        Err(event) => return Ok(event),
+    };
+    let index = match streams
+        .iter()
+        .position(|stream| stream.scope == scope && stream.kind == kind && stream.key == key)
+    {
+        Some(index) => index,
+        None => {
+            streams.push(Stream {
+                scope,
+                kind,
+                key,
+                origin,
+                offset: 0,
+                pending: None,
+            });
+            streams.len() - 1
+        }
+    };
+    let entry = &mut streams[index];
+    let offset = entry.offset
+        + entry
+            .pending
+            .as_ref()
+            .map_or(0, |pending| utf16_len(&pending.text));
+    let live = rewritten(&event, None, offset)?;
+    match &mut entry.pending {
+        Some(pending) => {
+            pending.text.push_str(text);
+            pending.event = event;
+        }
+        None => {
+            entry.pending = Some(Pending {
+                event,
+                text: text.to_owned(),
+            })
+        }
+    }
+    Ok(entry.origin.event(live))
+}
+
+fn flush(
+    streams: &mut Vec<Stream>,
+    scope: &Scope,
+    kind: Option<Streamed>,
+    ends_run: bool,
+) -> Result<Vec<SessionEvent>, serde_json::Error> {
+    let mut merged = Vec::new();
+    for entry in streams
+        .iter_mut()
+        .filter(|entry| entry.scope == *scope && kind.is_none_or(|kind| entry.kind == kind))
+    {
+        let Some(pending) = entry
+            .pending
+            .as_ref()
+            .filter(|pending| !pending.text.is_empty())
+        else {
+            continue;
+        };
+        merged.push(entry.origin.event(rewritten(
+            &pending.event,
+            Some(&pending.text),
+            entry.offset,
+        )?));
+        entry.offset += utf16_len(&pending.text);
+        entry.pending = None;
+    }
+    if ends_run {
+        streams.retain(|entry| entry.scope != *scope);
+    }
+    Ok(merged)
+}
+
+fn route(
+    streams: &mut Vec<Stream>,
+    events: Vec<SessionEvent>,
+    deltas: bool,
+    progress: bool,
+) -> Result<Vec<(bool, Vec<SessionEvent>)>, String> {
+    let encode = |error: serde_json::Error| format!("encode agent event: {error}");
+    let mut segments: Vec<(bool, Vec<SessionEvent>)> = Vec::new();
+    let mut push = |live: bool, event: SessionEvent| match segments.last_mut() {
+        Some((kind, events)) if *kind == live => events.push(event),
+        _ => segments.push((live, vec![event])),
+    };
+    for event in events {
+        match role(&event) {
+            Role::Delta(scope, kind, key, text) if deltas => {
+                push(
+                    true,
+                    stream(streams, scope, kind, key, &text, event).map_err(encode)?,
+                );
+            }
+            Role::Progress if progress => push(true, event),
+            Role::Final(scope, kind, key) => {
+                for merged in
+                    flush(streams, &scope, Some(Streamed::Reasoning), false).map_err(encode)?
+                {
+                    push(false, merged);
+                }
+                streams
+                    .retain(|entry| entry.scope != scope || entry.kind != kind || entry.key != key);
+                push(false, event);
+            }
+            Role::Settled(scope) => {
+                for merged in
+                    flush(streams, &scope, Some(Streamed::Reasoning), false).map_err(encode)?
+                {
+                    push(false, merged);
+                }
+                push(false, event);
+            }
+            Role::Boundary { scope, ends_run } => {
+                for merged in flush(streams, &scope, None, ends_run).map_err(encode)? {
+                    push(false, merged);
+                }
+                push(false, event);
+            }
+            Role::Delta(..) | Role::Progress | Role::Other => push(false, event),
+        }
+    }
+    Ok(segments)
+}
+
+#[derive(Deserialize)]
+struct Nested {
+    #[serde(default)]
+    parent_call_id: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(Default, Deserialize)]
+struct Identifiers {
+    #[serde(default)]
+    turn_id: Option<String>,
+    #[serde(default)]
+    request_id: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct RunCost {
+    #[serde(default)]
+    cost_usd: Option<f64>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Envelope<'a> {
+    #[serde(flatten)]
+    pub(crate) event: &'a SessionEvent,
+    #[serde(flatten)]
+    pub(crate) annotation: &'a Map<String, Value>,
+}
+
+pub(crate) fn accepted_bytes(
+    request_id: &str,
+    input: &PromptInput,
+) -> Result<usize, serde_json::Error> {
+    let generated = nanocode_platform::uuid_v7().to_string();
+    let turn = if request_id.len() > generated.len() {
+        request_id
+    } else {
+        &generated
+    };
+    let empty = PromptInput::Text(String::new());
+    let payload = serde_json::value::to_raw_value(&AcceptedInput {
+        session_id: generated.clone(),
+        turn_id: turn.to_owned(),
+        item_id: format!("{turn}:prompt"),
+        kind: "prompt".into(),
+        request_id: Some(request_id.to_owned()),
+        input: empty.clone(),
+    })?;
+    let event = SessionEvent::Agent {
+        event: AgentEvent {
+            protocol_version: AGENT_EVENT_PROTOCOL_VERSION,
+            request_id: generated.as_str().into(),
+            seq: u64::MAX,
+            kind: AgentEventKind::InputAccepted,
+            payload: payload.into(),
+        },
+        timing: AgentEventTiming {
+            emitted_ns: 10_u64.pow(u64::MAX.ilog10()),
+            source_received_ns: Some(u64::MAX),
+        },
+        received_ns: u64::MAX,
+    };
+    let stored = serde_json::value::to_raw_value(&Stored {
+        event: &event,
+        compact: None,
+    })?;
+    Ok(stored.get().len() - serde_json::to_vec(&empty)?.len() + serde_json::to_vec(input)?.len())
+}
+
+impl<L: ?Sized> Shared<L> {
+    fn boundary(&self, event: &SessionEvent, request_id: Option<&str>) -> bool {
+        #[cfg(feature = "full")]
+        let SessionEvent::Agent { event, .. } = event else {
+            return false;
+        };
+        #[cfg(not(feature = "full"))]
+        let SessionEvent::Agent { event, .. } = event;
+        match event.kind {
+            AgentEventKind::ToolCall => serde_json::from_str::<Nested>(event.payload.get())
+                .is_ok_and(|nested| nested.parent_call_id.is_none()),
+            AgentEventKind::RunSteered => true,
+            AgentEventKind::RunCompleted | AgentEventKind::RunFailed => {
+                !request_id.is_some_and(|id| {
+                    self.state.read(|state| {
+                        state
+                            .requests
+                            .get(&state.owner(id))
+                            .is_some_and(|request| request.running == Some(Run::Inbox))
+                    })
+                })
+            }
+            _ => false,
+        }
+    }
+
+    fn attribute(&self, event: &SessionEvent) -> Option<String> {
+        #[cfg(feature = "full")]
+        let (event, agent) = match event {
+            SessionEvent::Agent { event, .. } => (event, true),
+            SessionEvent::Subagent(ScopedAgentUpdate {
+                update: AgentUpdate::Event { event, .. },
+                ..
+            }) => (event, false),
+            SessionEvent::Subagent(_) => return None,
+        };
+        #[cfg(not(feature = "full"))]
+        let (event, agent) = match event {
+            SessionEvent::Agent { event, .. } => (event, true),
+        };
+        let ids: Identifiers = serde_json::from_str(event.payload.get()).unwrap_or_default();
+        let accepted = ids
+            .request_id
+            .map(|id| self.state.read(|state| state.owner(&id)));
+        match (ids.turn_id, accepted) {
+            (Some(turn), _) if !agent => Some(turn),
+            (Some(turn), Some(accepted))
+                if self.state.read(|state| {
+                    state
+                        .requests
+                        .get(&accepted)
+                        .is_some_and(|request| request.running == Some(Run::Inbox))
+                }) =>
+            {
+                self.state.update(|state| {
+                    state.turns.insert(turn.clone(), accepted.clone());
+                });
+                Some(accepted)
+            }
+            (Some(turn), _) => Some(self.state.read(|state| {
+                state
+                    .turns
+                    .get(&turn)
+                    .cloned()
+                    .unwrap_or_else(|| state.owner(&turn))
+            })),
+            (None, accepted) => accepted,
+        }
+    }
+}
+
+struct LogSink<L: ?Sized>(Arc<Shared<L>>);
+
+impl<L: EventLog + ?Sized> LogSink<L> {
+    async fn persist(&self, events: Vec<SessionEvent>) -> Result<(), String> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        if !self.0.recording.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let annotation = self.0.host.annotate();
+        let request_ids: Vec<_> = events.iter().map(|event| self.0.attribute(event)).collect();
+        self.0
+            .state
+            .update(|state| state.record_run_costs(&events, &request_ids));
+        let boundary = self.0.log.tick().is_none()
+            || events
+                .iter()
+                .zip(&request_ids)
+                .any(|(event, request_id)| self.0.boundary(event, request_id.as_deref()));
+        let read = |id: &str| {
+            self.0
+                .delivery
+                .update(|delivery| delivery.mark(id, Delivered::Read))
+        };
+        let published = self
+            .0
+            .log
+            .record(Recording {
+                session_id: &self.0.session_id,
+                annotation: &annotation,
+                events: &events,
+                request_ids: &request_ids,
+                read: &read,
+            })
+            .await?;
+        if boundary {
+            self.0
+                .log
+                .flush()
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        self.0.host.publish(published).await
+    }
+
+    async fn publish_live(&self, events: Vec<SessionEvent>) -> Result<(), String> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        let annotation = self.0.host.annotate();
+        let created_at = now();
+        let live = events
+            .iter()
+            .map(|event| {
+                Ok(LoggedEvent {
+                    seq: 0,
+                    request_id: self.0.attribute(event),
+                    created_at,
+                    event: serde_json::value::to_raw_value(&Envelope {
+                        event,
+                        annotation: &annotation,
+                    })?,
+                })
+            })
+            .collect::<Result<Vec<_>, serde_json::Error>>()
+            .map_err(|error| format!("encode agent event: {error}"))?;
+        self.0.host.publish_live(live).await
+    }
+}
+
+impl<L: EventLog + ?Sized> EventSink for LogSink<L> {
+    fn coalesces(&self) -> bool {
+        self.0.host.coalesce_deltas()
+    }
+
+    fn tick(&self) -> Option<Duration> {
+        self.0.log.tick()
+    }
+
+    fn ticked(&self) -> HostFuture<'_, Result<(), String>> {
+        Box::pin(async {
+            if !self.0.recording.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            self.0.log.flush().await.map_err(|error| error.to_string())
+        })
+    }
+
+    fn deliver(&self, events: Vec<SessionEvent>) -> HostFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let (deltas, progress) = (self.0.host.live_deltas(), self.0.host.live_progress());
+            if !deltas && !progress {
+                return self.persist(events).await;
+            }
+            let segments = self
+                .0
+                .streams
+                .call(move |streams| route(streams, events, deltas, progress))
+                .await?;
+            for (live, events) in segments {
+                if live {
+                    self.publish_live(events).await?;
+                } else {
+                    self.persist(events).await?;
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+struct Claim<'a, L: ?Sized>(&'a Shared<L>, &'a str);
+
+impl<L: ?Sized> Drop for Claim<'_, L> {
+    fn drop(&mut self) {
+        self.0.state.update(|state| {
+            if let Some(request) = state.requests.get_mut(self.1) {
+                request.running = None;
+            }
+            state.tidy(self.1);
+        });
+    }
+}
+
+struct Busy<'a>(&'a AtomicBool);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn ignore_inactive(result: Result<(), NanocodeError>) -> Result<(), NanocodeError> {
+    match result {
+        Err(NanocodeError::TurnNotCancellable) => Ok(()),
+        other => other,
+    }
+}
+
+struct Hold<'a, L: ?Sized>(&'a Shared<L>);
+
+impl<'a, L: ?Sized> Hold<'a, L> {
+    fn new(shared: &'a Shared<L>, id: &str) -> Self {
+        shared
+            .state
+            .update(|state| state.holder = Some(id.to_owned()));
+        Self(shared)
+    }
+}
+
+impl<L: ?Sized> Drop for Hold<'_, L> {
+    fn drop(&mut self) {
+        self.0.state.update(|state| state.holder = None);
+    }
+}
+
+fn fields(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(fields) => fields,
+        _ => Map::new(),
+    }
+}
+
+pub struct Attach {
+    pub runtime: AgentRuntime,
+    pub agent: Agent,
+    pub events: AgentEvents,
+    #[cfg(feature = "full")]
+    pub subagents: Option<crate::SubagentUpdates>,
+    pub model: String,
+}
+
+pub struct TurnInbox<L: ?Sized> {
+    shared: Arc<Shared<L>>,
+    runtime: AgentRuntime,
+    agent: Agent,
+    events: SessionEvents,
+    model: String,
+    busy: AtomicBool,
+    admissions: Arc<Admissions>,
+}
+
+impl<L: EventLog + ?Sized> TurnInbox<L> {
+    pub fn attach(
+        attach: Attach,
+        log: Arc<L>,
+        host: Arc<dyn InboxHost>,
+        window: Duration,
+    ) -> (Self, HostFuture<'static, ()>) {
+        let Attach {
+            runtime,
+            agent,
+            events,
+            #[cfg(feature = "full")]
+            subagents,
+            model,
+        } = attach;
+        let shared = Arc::new(Shared {
+            log,
+            host,
+            state: Atom::default(),
+            session_id: agent.session_id().to_owned(),
+            streams: Mailbox::new(Vec::new()),
+            delivery: Atom::default(),
+            recording: AtomicBool::new(true),
+        });
+        #[cfg(feature = "full")]
+        let (events, pump) =
+            SessionEvents::start(events, subagents, window, LogSink(Arc::clone(&shared)));
+        #[cfg(not(feature = "full"))]
+        let (events, pump) =
+            SessionEvents::start(events, window, LogSink(Arc::clone(&shared)));
+        (
+            Self {
+                shared,
+                runtime,
+                agent,
+                events,
+                model,
+                busy: AtomicBool::new(false),
+                admissions: Arc::default(),
+            },
+            pump,
+        )
+    }
+
+    #[must_use]
+    pub const fn agent(&self) -> &Agent {
+        &self.agent
+    }
+
+    #[must_use]
+    pub fn log(&self) -> &Arc<L> {
+        &self.shared.log
+    }
+
+    #[must_use]
+    pub fn session_id(&self) -> &str {
+        self.agent.session_id()
+    }
+
+    #[must_use]
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    pub async fn deliver_completions(&self) {
+        #[cfg(feature = "full")]
+        if let Some(delegates) = self.runtime.delegates() {
+            let _ = delegates
+                .deliver_completions(&self.agent, self.agent.session_id())
+                .await;
+        }
+    }
+
+    pub async fn steer(
+        &self,
+        target: Option<&str>,
+        id: &str,
+        prompt: Prompt,
+    ) -> Result<bool, InboxError> {
+        self.shared.steer(&self.agent, target, id, prompt).await
+    }
+
+    pub async fn settle(&self) -> Result<bool, InboxError> {
+        self.events.drained().await.map_err(InboxError::Events)?;
+        self.shared.log.flush().await?;
+        if !self.idle() {
+            return Ok(false);
+        }
+        Ok(self.runtime.settle(self.session_id()).await? && self.idle())
+    }
+
+    pub async fn shutdown(&self) -> Result<(), InboxError> {
+        let shutdown = self.runtime.shutdown().await;
+        let delivered = self.events.drained().await;
+        let flushed = self.shared.log.flush().await;
+        shutdown?;
+        delivered.map_err(InboxError::Events)?;
+        flushed.map_err(InboxError::Store)
+    }
+
+    pub async fn turn(&self, request_id: &str, mut request: PromptRequest, read: Vec<String>) {
+        self.shared.delivery.set(Delivery(
+            read.into_iter().map(|id| (id, Delivered::Read)).collect(),
+        ));
+        loop {
+            let end = self.pass(request_id, request).await;
+            let delivery = self.shared.delivery.get();
+            match self.shared.host.next(request_id, end, &delivery).await {
+                Next::Pass {
+                    request: next,
+                    read,
+                } => {
+                    self.shared.delivery.update(|delivery| {
+                        for id in &read {
+                            delivery.mark(id, Delivered::Read);
+                        }
+                    });
+                    request = next;
+                }
+                Next::Done => return,
+            }
+        }
+    }
+
+    async fn pass(&self, request_id: &str, request: PromptRequest) -> PassEnd {
+        self.shared.recording.store(true, Ordering::Release);
+        let turn = match self.agent.prompt(request).await {
+            Ok(turn) => turn,
+            Err(error) => return PassEnd::Refused(error),
+        };
+        let control = turn.control();
+        if let Some(note) = self
+            .shared
+            .host
+            .passing(request_id, turn.request_id())
+            .await
+        {
+            drop(control.steer(note).await);
+        }
+        let mut result = pin!(turn.result());
+        let steering = || Halt::Stop("steering failed".to_owned());
+        let mut halt = self
+            .deliver(request_id, &control)
+            .await
+            .err()
+            .map(|()| steering());
+        while halt.is_none() {
+            match select(result.as_mut(), self.shared.host.wake(request_id)).await {
+                Either::Left((value, waking)) => {
+                    drop(waking);
+                    return self.passed(value, control).await;
+                }
+                Either::Right((wake, _)) => {
+                    if wake == Wake::Inputs && self.deliver(request_id, &control).await.is_err() {
+                        halt = Some(steering());
+                    }
+                    halt = halt.or(self.shared.host.check(request_id, wake).await);
+                }
+            }
+        }
+        self.stop_recording().await;
+        if let Err(error) = self.confirm_reads().await {
+            return PassEnd::Stopped {
+                reason: format!("reading which steers the pass read failed: {error}"),
+                control,
+            };
+        }
+        match halt {
+            Some(Halt::Stop(reason)) => PassEnd::Stopped { reason, control },
+            _ => PassEnd::Left { control },
+        }
+    }
+
+    async fn passed(
+        &self,
+        value: Result<TurnResult, NanocodeError>,
+        control: TurnControl,
+    ) -> PassEnd {
+        if let Err(reason) = self.events.flushed().await {
+            self.stop_recording().await;
+            return PassEnd::Stopped { reason, control };
+        }
+        if let Err(error) = self.confirm_reads().await {
+            return PassEnd::Stopped {
+                reason: format!("reading which steers the pass read failed: {error}"),
+                control,
+            };
+        }
+        self.shared.delivery.update(Delivery::ended);
+        match value {
+            Ok(result) => PassEnd::Completed(result),
+            Err(error) => PassEnd::Failed(error),
+        }
+    }
+
+    async fn confirm_reads(&self) -> Result<(), NanocodeError> {
+        if sim::mutated(sim::Mutation::PassEndSkipsSteerRead) {
+            return Ok(());
+        }
+        let unread = self.shared.delivery.read(Delivery::unread);
+        let read = self.runtime.steers_read(self.session_id(), &unread).await?;
+        assert!(read.len() <= unread.len());
+        self.shared.delivery.update(|delivery| {
+            for id in &read {
+                assert!(delivery.mark(id, Delivered::Read));
+            }
+        });
+        Ok(())
+    }
+
+    async fn stop_recording(&self) {
+        self.shared.recording.store(false, Ordering::Release);
+        drop(self.events.drained().await);
+    }
+
+    async fn deliver(&self, request_id: &str, control: &TurnControl) -> Result<(), ()> {
+        let inputs = self.shared.host.inputs(request_id).await.map_err(drop)?;
+        self.shared.delivery.update(|delivery| {
+            for id in &inputs {
+                delivery.offer(id);
+            }
+        });
+        for id in inputs {
+            if self
+                .shared
+                .delivery
+                .read(|delivery| delivery.of(&id) != Delivered::Ungiven)
+            {
+                continue;
+            }
+            let prompt = self
+                .shared
+                .host
+                .input(request_id, &id)
+                .await
+                .map_err(drop)?;
+            if control.steer_with_id(id.clone(), prompt).await.is_err() {
+                break;
+            }
+            self.shared
+                .delivery
+                .update(|delivery| delivery.mark(&id, Delivered::Accepted));
+        }
+        Ok(())
+    }
+
+    fn idle(&self) -> bool {
+        self.shared.state.read(Requests::idle)
+            && self.admissions.active.read(HashMap::is_empty)
+            && self.shared.host.idle()
+    }
+
+    async fn publish(&self, event: LoggedEvent) -> Result<(), InboxError> {
+        self.shared
+            .host
+            .publish(vec![event])
+            .await
+            .map_err(InboxError::Events)
+    }
+}
+
+impl<L: TurnLog + ?Sized> TurnInbox<L> {
+    pub async fn open(
+        runtime: AgentRuntime,
+        store: &SessionStore,
+        record: SessionRecord,
+        log: Arc<L>,
+        host: Arc<dyn InboxHost>,
+        window: Duration,
+    ) -> Result<(Self, HostFuture<'static, ()>), InboxError> {
+        let session_id = record.session_id.clone();
+        let catalog = |error| InboxError::Agent(crate::runtime::catalog_error(error));
+        let model = match store.summary(&session_id).await.map_err(catalog)? {
+            Some(summary) => summary.record.model,
+            None => {
+                let model = record.model.clone();
+                store.session(record).await.map_err(catalog)?;
+                model
+            }
+        };
+        let model = model.as_str().to_owned();
+        #[cfg(feature = "full")]
+        let subagents = runtime.take_subagent_updates();
+        let (agent, events) = runtime.open(store, &session_id).await?;
+        agent.leave_interrupted_turns_to_host();
+        Ok(Self::attach(
+            Attach {
+                runtime,
+                agent,
+                events,
+                #[cfg(feature = "full")]
+                subagents,
+                model,
+            },
+            log,
+            host,
+            window,
+        ))
+    }
+
+    pub async fn drive(&self, next: Option<&str>) -> Result<Driven, InboxError> {
+        if self.busy.swap(true, Ordering::AcqRel) {
+            return Ok(Driven::Busy);
+        }
+        let _busy = Busy(&self.busy);
+        let root = self.session_id();
+        let open = if self.shared.host.owns_completion_turns() {
+            None
+        } else {
+            self.shared
+                .log
+                .pending()
+                .await?
+                .into_iter()
+                .find(|record| record.state == TurnState::Running)
+        };
+        let _hold = open
+            .as_ref()
+            .map(|open| Hold::new(&self.shared, &open.request_id));
+        #[cfg(feature = "full")]
+        if let Some(delegates) = self.runtime.delegates() {
+            delegates.await_restored(&self.agent, root).await;
+        }
+        if let Some(first) = self.runtime.pending_turns(root).await?.into_iter().next() {
+            if first.starts_with(COMPLETION_REQUEST_PREFIX)
+                && let Some(open) = &open
+            {
+                return self.run(&open.request_id, true).await;
+            }
+            return match self.shared.log.turn(&first).await? {
+                Some(record) if !record.state.is_terminal() => self.run(&first, true).await,
+                record => {
+                    let abandoned = record
+                        .as_ref()
+                        .is_some_and(|record| record.state != TurnState::Completed);
+                    self.resume(first, record.and_then(|record| record.hand), abandoned)
+                        .await
+                }
+            };
+        }
+        let next = match next {
+            Some(next) => Some(next.to_owned()),
+            None => self
+                .shared
+                .log
+                .pending()
+                .await?
+                .into_iter()
+                .next()
+                .map(|record| record.request_id),
+        };
+        match next {
+            Some(next) => self.run(&next, false).await,
+            None => Ok(Driven::Idle),
+        }
+    }
+
+    pub async fn cancel(
+        &self,
+        request_id: &str,
+        fields: &Map<String, Value>,
+    ) -> Result<Option<(TurnRecord, bool)>, InboxError> {
+        Ok(self
+            .cancel_guarded(request_id, fields)
+            .await?
+            .ready(request_id)?)
+    }
+
+    pub async fn cancel_guarded(
+        &self,
+        request_id: &str,
+        fields: &Map<String, Value>,
+    ) -> Result<Guarded<Option<(TurnRecord, bool)>>, InboxError> {
+        let admission = self.admissions.reserve(request_id).await;
+        if self.is_steering(request_id).await? {
+            return Ok(Guarded::Steering);
+        }
+        let shared = Arc::clone(&self.shared);
+        let id = request_id.to_owned();
+        let fields = fields.clone();
+        let cancelled = admission
+            .commit(Box::pin(async move {
+                let cancelled = shared.log.cancel(&id, &fields).await?;
+                if cancelled
+                    .as_ref()
+                    .is_some_and(|(record, _)| record.state == TurnState::Running)
+                {
+                    shared.state.update(|state| {
+                        state.requests.entry(id.clone()).or_default().cancelled = true;
+                    });
+                }
+                Ok(cancelled)
+            }))
+            .await?;
+        let Some((record, event)) = cancelled else {
+            if !sim::mutated(sim::Mutation::UnloggedCancelIgnored)
+                && (self.agent.active_request_settled(request_id).is_some()
+                    || self
+                        .runtime
+                        .request_pending(self.session_id(), request_id)
+                        .await?)
+            {
+                let cancelled_active = self.agent.cancel_request(request_id).await?;
+                if !cancelled_active
+                    && self.agent.active_request_settled(request_id).is_none()
+                    && !self
+                        .runtime
+                        .request_pending(self.session_id(), request_id)
+                        .await?
+                {
+                    self.agent.clear_request_cancelled(request_id);
+                }
+            }
+            return Ok(Guarded::Ready(None));
+        };
+        let dequeued = event.is_some();
+        if let Some(event) = event {
+            self.publish(event).await?;
+        }
+        if record.state == TurnState::Running {
+            let live = self
+                .agent
+                .turn_controls()
+                .into_iter()
+                .find(|(id, _)| id == request_id);
+            if let Some((_, control)) = live {
+                ignore_inactive(control.cancel().await)?;
+            }
+        }
+        Ok(Guarded::Ready(Some((record, dequeued))))
+    }
+
+    pub async fn replace_queued(
+        &self,
+        request_id: &str,
+        edit_id: &str,
+        text: &str,
+    ) -> Result<Guarded<Replaced>, InboxError> {
+        let admission = self.admissions.reserve(request_id).await;
+        let steering = self.is_steering(request_id).await?;
+        let log = Arc::clone(&self.shared.log);
+        let (id, edit, text) = (request_id.to_owned(), edit_id.to_owned(), text.to_owned());
+        let replaced = admission
+            .commit(Box::pin(async move {
+                Ok(log.replace_queued(&id, &edit, &text, steering).await?)
+            }))
+            .await?;
+        if let Guarded::Ready(Replaced::Applied(Some(event))) = &replaced {
+            self.publish(event.clone()).await?;
+        }
+        Ok(replaced)
+    }
+
+    pub async fn steering(&self, request_id: &str) -> Result<bool, InboxError> {
+        let _admission = self.admissions.reserve(request_id).await;
+        self.is_steering(request_id).await
+    }
+
+    async fn is_steering(&self, request_id: &str) -> Result<bool, InboxError> {
+        let Some(queued) = self.shared.log.turn(request_id).await? else {
+            return Ok(false);
+        };
+        let Some(prompt) = queued.prompt.filter(|_| queued.state == TurnState::Queued) else {
+            return Ok(false);
+        };
+        if self
+            .agent
+            .steer_receipt(request_id.to_owned(), prompt)
+            .await?
+            != SteerReceiptStatus::Accepted
+        {
+            return Ok(false);
+        }
+        Ok(self
+            .runtime
+            .steer_read(self.session_id(), request_id)
+            .await?
+            != Some(false))
+    }
+
+    pub async fn move_queued(
+        &self,
+        queued_id: &str,
+        target: Option<&str>,
+    ) -> Result<MovedQueued, InboxError> {
+        let admission = self.admissions.reserve(queued_id).await;
+        let Some(queued) = self.shared.log.turn(queued_id).await? else {
+            return Ok(MovedQueued::NotQueued);
+        };
+        let Some(prompt) = queued
+            .prompt
+            .as_ref()
+            .filter(|_| queued.state == TurnState::Queued)
+        else {
+            let steered = queued.report()?.get("steered") == Some(&Value::Bool(true));
+            return Ok(if steered {
+                MovedQueued::Moved
+            } else {
+                MovedQueued::NotQueued
+            });
+        };
+        let prompt = prompt.clone();
+        let receipt = self
+            .agent
+            .steer_receipt(queued_id.to_owned(), prompt.clone())
+            .await?;
+        let shared = Arc::clone(&self.shared);
+        let agent = self.agent.clone();
+        let runtime = self.runtime.clone();
+        let target = target.map(str::to_owned);
+        let id = queued.request_id;
+        let digest = queued.digest;
+        let (moved, event) = admission
+            .commit(Box::pin(async move {
+                match receipt {
+                    SteerReceiptStatus::Accepted => {}
+                    SteerReceiptStatus::Absent => {
+                        if !shared.steer(&agent, target.as_deref(), &id, prompt).await? {
+                            return Ok((MovedQueued::NotRunning, None));
+                        }
+                    }
+                    SteerReceiptStatus::Different | SteerReceiptStatus::Withdrawn => {
+                        return Ok((MovedQueued::Conflict, None));
+                    }
+                    SteerReceiptStatus::Unknown => return Ok((MovedQueued::Unknown, None)),
+                }
+                shared.log.acknowledge().await?;
+                let event = if runtime.steer_read(agent.session_id(), &id).await? == Some(true) {
+                    shared
+                        .log
+                        .withdraw_steered(&id, &digest)
+                        .await?
+                        .map(|(_, event)| event)
+                } else {
+                    None
+                };
+                Ok((MovedQueued::Moved, event))
+            }))
+            .await?;
+        if let Some(event) = event {
+            self.publish(event).await?;
+        }
+        Ok(moved)
+    }
+
+    async fn admit(&self, id: &str, accepted: bool) -> Result<Admitted, InboxError> {
+        let admission = self.admissions.reserve(id).await;
+        let log = Arc::clone(&self.shared.log);
+        if !accepted
+            && let Some(queued) = self.shared.log.turn(id).await?
+            && queued.state == TurnState::Queued
+            && let Some(prompt) = queued.prompt
+            && self.agent.steer_receipt(id.to_owned(), prompt).await?
+                == SteerReceiptStatus::Accepted
+        {
+            match self.runtime.steer_read(self.session_id(), id).await? {
+                Some(true) => {
+                    let withdrawn = admission
+                        .commit(Box::pin(async move {
+                            Ok(log
+                                .withdraw_steered(&queued.request_id, &queued.digest)
+                                .await?)
+                        }))
+                        .await?;
+                    return Ok(match withdrawn {
+                        Some((record, event)) => Admitted::Steered(record, event),
+                        None => Admitted::Missing,
+                    });
+                }
+                Some(false) => {}
+                None => return Ok(Admitted::Waiting),
+            }
+        }
+        let id = id.to_owned();
+        let started = admission
+            .commit(Box::pin(async move { Ok(log.start_unacked(&id).await?) }))
+            .await?;
+        Ok(match started {
+            Some(started) => {
+                self.shared
+                    .log
+                    .acknowledge_start(&started.record.request_id)
+                    .await?;
+                Admitted::Started(started)
+            }
+            None => Admitted::Missing,
+        })
+    }
+
+    async fn run(&self, id: &str, accepted: bool) -> Result<Driven, InboxError> {
+        let Started {
+            previous,
+            record,
+            event,
+        } = match self.admit(id, accepted).await? {
+            Admitted::Started(started) => started,
+            Admitted::Steered(record, event) => {
+                self.publish(event).await?;
+                return Ok(Driven::Finished(record));
+            }
+            Admitted::Waiting => return Ok(Driven::Waiting(id.to_owned())),
+            Admitted::Missing => return Ok(Driven::Idle),
+        };
+        self.publish(event).await?;
+        self.shared
+            .host
+            .place(self.session_id(), record.hand.as_deref());
+        let stored = if accepted || previous == TurnState::Running {
+            self.runtime.durable_prompt(&self.agent, id).await?
+        } else {
+            None
+        };
+        if stored.is_none()
+            && previous == TurnState::Running
+            && self.runtime.durable_turns()
+            && !sim::mutated(sim::Mutation::BlindRestart)
+        {
+            let error = match self.shared.log.dispatch(id).await? {
+                Dispatch::Undispatched => None,
+                Dispatch::Dispatched => Some(
+                    "the turn's durable state is missing after it dispatched tool calls whose outcome is unknown",
+                ),
+                Dispatch::Untracked => Some(
+                    "the turn's durable state is missing and its log cannot tell whether it dispatched tool calls",
+                ),
+            };
+            if let Some(error) = error {
+                return self
+                    .finish(
+                        id,
+                        TurnState::Failed,
+                        fields(serde_json::json!({ "error": error })),
+                    )
+                    .await;
+            }
+        }
+        let cancel = record.cancel_requested;
+        let owned = self.shared.host.owns_completion_turns();
+        let held = !owned || sim::mutated(sim::Mutation::OwnedRequestHeld);
+        let _hold = held.then(|| Hold::new(&self.shared, id));
+        let Some(prompt) = stored.or(record.prompt) else {
+            return if cancel {
+                self.finish(
+                    id,
+                    TurnState::Cancelled,
+                    fields(serde_json::json!({"cancelled": true})),
+                )
+                .await
+            } else {
+                self.finish(
+                    id,
+                    TurnState::Failed,
+                    fields(serde_json::json!({"error": "the turn's prompt is no longer stored"})),
+                )
+                .await
+            };
+        };
+        let outcome = match self.execute(id, prompt, cancel, Run::Inbox).await {
+            DurableOutcome::Completed(message) if held => {
+                self.children(id, message, previous != TurnState::Running)
+                    .await
+            }
+            outcome => outcome,
+        };
+        let closes = !owned || sim::mutated(sim::Mutation::OwnedCancelCloses);
+        let cancelled = match outcome {
+            DurableOutcome::Cancelled => true,
+            DurableOutcome::Interrupted => self.shared.state.read(|state| state.cancelled(id)),
+            _ => false,
+        };
+        if closes && cancelled {
+            self.abandon_children().await?;
+        }
+        match outcome {
+            DurableOutcome::Completed(message) => {
+                let mut ok = serde_json::json!({"ok": {
+                    "session_id": self.session_id(),
+                    "model": self.model,
+                    "message": message,
+                }});
+                if let Some(usage) = self.shared.state.read(|state| state.usage.get(id).cloned()) {
+                    ok["ok"]["usage"] = serde_json::to_value(usage).map_err(|error| {
+                        InboxError::Agent(NanocodeError::InvalidRequest(error.to_string()))
+                    })?;
+                }
+                self.finish(id, TurnState::Completed, fields(ok)).await
+            }
+            DurableOutcome::Failed(error) => {
+                self.finish(
+                    id,
+                    TurnState::Failed,
+                    fields(serde_json::json!({"error": error})),
+                )
+                .await
+            }
+            DurableOutcome::Cancelled => {
+                self.finish(
+                    id,
+                    TurnState::Cancelled,
+                    fields(serde_json::json!({"cancelled": true})),
+                )
+                .await
+            }
+            DurableOutcome::Waiting => Ok(Driven::Waiting(id.to_owned())),
+            DurableOutcome::Interrupted => {
+                if self.shared.state.read(|state| state.cancelled(id)) {
+                    self.finish(
+                        id,
+                        TurnState::Cancelled,
+                        fields(serde_json::json!({"cancelled": true})),
+                    )
+                    .await
+                } else {
+                    Ok(Driven::Interrupted(id.to_owned()))
+                }
+            }
+        }
+    }
+
+    async fn children(&self, id: &str, message: String, live: bool) -> DurableOutcome {
+        #[cfg(feature = "full")]
+        {
+            let Some(delegates) = self.runtime.delegates() else {
+                return DurableOutcome::Completed(message);
+            };
+            let root = self.session_id();
+            let answered = live && {
+                let activity = delegates.activity(root).await;
+                activity.active.is_empty()
+                    && activity.resuming.is_empty()
+                    && activity.pending_messages.is_empty()
+                    && !matches!(activity.restoration, Restoration::Restoring)
+            };
+            loop {
+                if self.shared.state.read(|state| state.cancelled(id)) {
+                    return DurableOutcome::Cancelled;
+                }
+                if !self.completion_turns().is_empty() {
+                    self.agent.requests_settled().await;
+                    continue;
+                }
+                let activity = delegates.activity(root).await;
+                if activity.is_quiescent() && self.completion_turns().is_empty() {
+                    break;
+                }
+                if !activity.pending_completions.is_empty()
+                    && activity.active.is_empty()
+                    && activity.resuming.is_empty()
+                    && self.completion_turns().is_empty()
+                    && delegates.deliver_completions(&self.agent, root).await
+                {
+                    continue;
+                }
+                delegates.activity_after(root, activity.revision).await;
+            }
+            let replaces = !answered || sim::mutated(sim::Mutation::LatePassReplacesAnswer);
+            if replaces && let Ok(Some(answers)) = self.runtime.answers_after(root, id).await {
+                return DurableOutcome::Completed(
+                    answers
+                        .into_iter()
+                        .rfind(|(pass, _)| pass.starts_with(COMPLETION_REQUEST_PREFIX))
+                        .map_or(message, |(_, text)| text),
+                );
+            }
+            let Ok(completed) = self.runtime.completed_after(root, id).await else {
+                return DurableOutcome::Interrupted;
+            };
+            let Some(last) = completed
+                .into_iter()
+                .rfind(|pass| pass.starts_with(COMPLETION_REQUEST_PREFIX))
+            else {
+                return DurableOutcome::Completed(message);
+            };
+            if answered && !sim::mutated(sim::Mutation::LatePassReplacesAnswer) {
+                return DurableOutcome::Completed(message);
+            }
+            match self
+                .runtime
+                .durable_outcome(root, &last, Err(NanocodeError::TurnStopped))
+                .await
+            {
+                DurableOutcome::Completed(text) => DurableOutcome::Completed(text),
+                DurableOutcome::Waiting | DurableOutcome::Interrupted => DurableOutcome::Interrupted,
+                _ => DurableOutcome::Completed(message),
+            }
+        }
+        #[cfg(not(feature = "full"))]
+        {
+            let _ = (id, live);
+            DurableOutcome::Completed(message)
+        }
+    }
+
+    async fn abandon_children(&self) -> Result<(), InboxError> {
+        #[cfg(feature = "full")]
+        if let Some(delegates) = self.runtime.delegates() {
+            delegates
+                .control()
+                .close_all(self.session_id())
+                .await
+                .map_err(|error| {
+                    InboxError::Events(format!("closing the request's subagents failed: {error}"))
+                })?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "full")]
+    fn completion_turns(&self) -> Vec<String> {
+        self.agent
+            .turn_controls()
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| id.starts_with(COMPLETION_REQUEST_PREFIX))
+            .collect()
+    }
+
+    async fn join_active(
+        &self,
+        id: String,
+        cancel: bool,
+        settled: impl std::future::Future<Output = bool>,
+    ) -> Result<Driven, InboxError> {
+        if cancel && self.agent.cancel_request(&id).await.is_err() {
+            return Ok(Driven::Interrupted(id));
+        }
+        let retry = settled.await;
+        if self.events.drained().await.is_err() {
+            return Ok(Driven::Interrupted(id));
+        }
+        self.shared.state.update(|state| state.finished(&id));
+        Ok(
+            if self.runtime.request_pending(self.session_id(), &id).await? {
+                if retry {
+                    Driven::Waiting(id)
+                } else {
+                    Driven::Interrupted(id)
+                }
+            } else {
+                Driven::Resumed(id)
+            },
+        )
+    }
+
+    async fn resume(
+        &self,
+        id: String,
+        hand: Option<String>,
+        abandoned: bool,
+    ) -> Result<Driven, InboxError> {
+        let cancel = abandoned
+            || self.shared.state.read(|state| state.cancelled(&id))
+            || self.agent.is_request_cancelled(&id);
+        let join = !sim::mutated(sim::Mutation::ResumeReplaysActive);
+        if join {
+            if let Some(settled) = self.agent.active_request_settled(&id) {
+                return self.join_active(id, cancel, settled).await;
+            }
+            if !self.runtime.request_pending(self.session_id(), &id).await? {
+                self.shared.state.update(|state| state.finished(&id));
+                return Ok(Driven::Resumed(id));
+            }
+        }
+        let Some(prompt) = self.runtime.durable_prompt(&self.agent, &id).await? else {
+            return Ok(Driven::Resumed(id));
+        };
+        if join && let Some(settled) = self.agent.active_request_settled(&id) {
+            return self.join_active(id, cancel, settled).await;
+        }
+        self.shared.host.place(self.session_id(), hand.as_deref());
+        let outcome = self.execute(&id, prompt, cancel, Run::Resumed).await;
+        self.shared.state.update(|state| state.finished(&id));
+        Ok(match outcome {
+            DurableOutcome::Waiting => Driven::Waiting(id),
+            DurableOutcome::Interrupted => Driven::Interrupted(id),
+            _ => Driven::Resumed(id),
+        })
+    }
+
+    async fn finish(
+        &self,
+        id: &str,
+        state: TurnState,
+        mut outcome: Map<String, Value>,
+    ) -> Result<Driven, InboxError> {
+        self.shared
+            .state
+            .read(|requests| requests.attach_run_cost(id, state, &mut outcome));
+        outcome.extend(self.shared.host.finishing(id).await);
+        let finished = self.shared.log.finish(id, state, &outcome).await?;
+        self.shared.state.update(|state| state.finished(id));
+        let Some((record, event)) = finished else {
+            return Ok(match self.shared.log.turn(id).await? {
+                Some(record) => Driven::Finished(record),
+                None => Driven::Idle,
+            });
+        };
+        self.publish(event).await?;
+        Ok(Driven::Finished(record))
+    }
+
+    async fn execute(&self, id: &str, prompt: Prompt, cancel: bool, run: Run) -> DurableOutcome {
+        let claimed = self.shared.state.update(|state| {
+            let request = state.requests.entry(id.to_owned()).or_default();
+            if request.running.is_some() {
+                return false;
+            }
+            request.running = Some(run);
+            request.cancelled |= cancel;
+            true
+        });
+        if !claimed {
+            return DurableOutcome::Waiting;
+        }
+        let _claim = Claim(&self.shared, id);
+        let outcome = self.prompt(id, prompt, cancel).await;
+        if self.events.drained().await.is_err() {
+            return DurableOutcome::Interrupted;
+        }
+        self.shared.state.update(|state| {
+            state.turns.retain(|_, request| request != id);
+        });
+        self.runtime
+            .durable_outcome(self.session_id(), id, outcome)
+            .await
+    }
+
+    async fn prompt(
+        &self,
+        id: &str,
+        prompt: Prompt,
+        cancel: bool,
+    ) -> Result<String, NanocodeError> {
+        let cancelled = || self.shared.state.read(|state| state.cancelled(id));
+        let mut request = PromptRequest::new(prompt).request_id(id);
+        if cancel || cancelled() {
+            request = request.cancel_on_admission();
+        }
+        let turn = self.agent.prompt(request).await?;
+        if cancelled() {
+            let control = turn.control();
+            ignore_inactive(control.cancel().await)?;
+        }
+        let result = turn.result().await?;
+        if let Some(usage) = &result.usage {
+            self.shared.state.update(|state| {
+                state.usage.insert(id.to_owned(), usage.clone());
+            });
+        }
+        let message = result.into_final_message();
+        self.agent.flush().await?;
+        Ok(message)
+    }
+}
+
+#[cfg(test)]
+mod run_cost_tests {
+    use super::*;
+
+    fn run_event(kind: AgentEventKind, request_id: &str, payload: Value) -> SessionEvent {
+        SessionEvent::Agent {
+            event: AgentEvent {
+                protocol_version: AGENT_EVENT_PROTOCOL_VERSION,
+                request_id: request_id.into(),
+                seq: 1,
+                kind,
+                payload: serde_json::value::to_raw_value(&payload).unwrap().into(),
+            },
+            timing: AgentEventTiming {
+                emitted_ns: 0,
+                source_received_ns: None,
+            },
+            received_ns: 0,
+        }
+    }
+
+    #[test]
+    fn failed_and_cancelled_turns_attach_recorded_run_cost() {
+        let mut state = Requests::default();
+        state.requests.insert(
+            "attempt-1".into(),
+            Request {
+                running: Some(Run::Inbox),
+                cancelled: false,
+            },
+        );
+        let events = vec![run_event(
+            AgentEventKind::RunFailed,
+            "internal-turn-id",
+            serde_json::json!({"status": "failed", "cost_usd": 0.00425}),
+        )];
+        state.record_run_costs(&events, &[None]);
+
+        let mut failed_outcome = fields(serde_json::json!({"error": "budget"}));
+        state.attach_run_cost("attempt-1", TurnState::Failed, &mut failed_outcome);
+        assert_eq!(
+            failed_outcome.get("cost_usd").and_then(Value::as_f64),
+            Some(0.00425)
+        );
+
+        let mut cancelled_outcome = fields(serde_json::json!({"cancelled": true}));
+        state.attach_run_cost("attempt-1", TurnState::Cancelled, &mut cancelled_outcome);
+        assert_eq!(
+            cancelled_outcome.get("cost_usd").and_then(Value::as_f64),
+            Some(0.00425)
+        );
+
+        let mut completed_with_usage = fields(serde_json::json!({
+            "ok": {
+                "usage": {
+                    "estimated_cost": {"usd": 0.01}
+                }
+            }
+        }));
+        state.attach_run_cost("attempt-1", TurnState::Completed, &mut completed_with_usage);
+        assert!(!completed_with_usage.contains_key("cost_usd"));
+
+        state.finished("attempt-1");
+        assert!(!state.cost_usd.contains_key("attempt-1"));
+    }
+
+    #[test]
+    fn attributed_or_mapped_request_id_wins_with_concurrent_requests() {
+        let mut state = Requests::default();
+        for id in ["req-a", "req-b"] {
+            state.requests.insert(
+                id.into(),
+                Request {
+                    running: Some(Run::Inbox),
+                    cancelled: false,
+                },
+            );
+        }
+        state.turns.insert("turn-b".into(), "req-b".into());
+        let events = vec![
+            run_event(
+                AgentEventKind::RunFailed,
+                "turn-b",
+                serde_json::json!({"status": "failed", "cost_usd": 0.12}),
+            ),
+            run_event(
+                AgentEventKind::RunCompleted,
+                "other",
+                serde_json::json!({"status": "completed", "cost_usd": 0.34}),
+            ),
+        ];
+        state.record_run_costs(&events, &[None, Some("req-a".into())]);
+        assert_eq!(state.cost_usd.get("req-b").copied(), Some(0.12));
+        assert_eq!(state.cost_usd.get("req-a").copied(), Some(0.34));
+    }
+}

@@ -1,0 +1,3 @@
+sql_schema mcp_events 1
+sqlite statements 12 339bc818814febb5efe5a9c355bd8f77001baba99aa6f660fd6c9086af52f710
+postgres statements 12 ced7a1e23e760cdec99a396134766d6a7dd94fdaa075aace13ab8321b0acfce3

@@ -1,0 +1,46 @@
+[package]
+name = "nanocode-djs-core"
+repository.workspace = true
+description = "Embedded JavaScript VM and bytecode interpreter for Nanocode Code Mode"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "djs_core"
+# No doctests (scripts/gate.py `targets` fails if one appears): none to compile (0197).
+doctest = false
+
+[dependencies]
+# Math (D3174): libm 0.2.16's functions; its sources are hashed into BUILD_HASH (build.rs).
+djs-libm = { package = "nanocode-djs-libm", version = "1.0.0", path = "../djs-libm" }
+
+[features]
+default = ["full", "unicode", "embed", "intl"]
+# Everything djs implements. Off, the build is slim (D2411, docs/slim-codemode.md): no typed
+# arrays/ArrayBuffer/DataView, Iterator helpers or `Iterator`, BigInt, WeakRef/
+# FinalizationRegistry, DisposableStack/AsyncDisposableStack/SuppressedError, and no
+# `using`, decorator or BigInt literal syntax; their names say "not available in this
+# build". Additive: turning it on only adds.
+full = []
+# What Rust hosts (djs-embed) use beyond the wasm modules' needs (D3175, D3180): the
+# outbound wire encoder (`wire::encode`), the wire format's uncounted UTF-8 strings,
+# `ExecOptions::fatal_out_of_memory`, and ES modules (D3171: the module goal, the loader,
+# linking and evaluation, `Vm::load_module`). Off in djs-wasm's modules, whose size counts
+# (D020). An image feature: the base of a build without it leaves out the builtins tagged
+# `// @embed-only` (builtins/gen/prelude-noembed.js). Needs `full`.
+embed = []
+intl = ["embed"]
+# The Unicode tables: both features below.
+unicode = ["regexp-unicode-props", "unicode-normalization"]
+# `\p{..}` / `\P{..}` in regular expressions: about 21 KB of Unicode property tables
+# (D1500). Without it they are a SyntaxError (D1112).
+regexp-unicode-props = []
+# String.prototype.normalize for every string, and localeCompare normalizing to NFC like
+# qjs: about 38 KB (20 KB gzipped) of wasm (D1760). Without it normalize throws for strings that would
+# need them, and localeCompare compares code points.
+unicode-normalization = []
+# Unchecked arena field access (D2520): heap/layout/access.rs reads and writes without a
+# bounds check (debug builds still assert it). Off by default; the gate runs both builds.
+unsafe-heap = []

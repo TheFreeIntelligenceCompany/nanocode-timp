@@ -1,0 +1,426 @@
+use nanocode_agent_core::input::{Prompt, PromptInput, UserInput};
+use nanocode_agent_core::usage::{UsdAmount, usd_number};
+use nanocode_agent_core::{
+    Model, ModelSelection, ModelTransport, ReasoningMode, Thinking, events::AgentEvent,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    fmt,
+    str::FromStr,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+static NEXT_RUNTIME_ID: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentContext {
+    pub model: ModelSelection,
+    pub thinking: Thinking,
+    pub reasoning_mode: ReasoningMode,
+}
+
+impl AgentContext {
+    pub fn new(model: ModelSelection, thinking: Thinking, preferred: ReasoningMode) -> Self {
+        let reasoning_mode = model
+            .capabilities(ModelTransport::Native)
+            .normalize_reasoning_mode(preferred);
+        Self {
+            model,
+            thinking,
+            reasoning_mode,
+        }
+    }
+
+    pub fn prompt(&self, prompt: impl Into<Prompt>) -> Prompt {
+        let mut prompt = prompt.into();
+        let model = match self.model.as_codex() {
+            Some(Model::Luna) => "luna",
+            Some(Model::Sol62) => "sol",
+            Some(Model::Terra) => "terra",
+            Some(Model::Astra62) => "astra",
+            _ => self.model.as_str(),
+        };
+        let context = format!(
+            "\n\n<agent_context>\nThis turn runs on {model} with {} reasoning effort in {} reasoning mode.\n</agent_context>",
+            self.thinking, self.reasoning_mode
+        );
+        match &mut prompt.instruction {
+            PromptInput::Text(text) => text.push_str(&context),
+            PromptInput::Content(items) => items.push(UserInput::Text { text: context }),
+        }
+        prompt
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(transparent)]
+pub struct AgentId(u64);
+
+impl AgentId {
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    pub(super) const fn next(counter: &mut u64) -> Self {
+        *counter = counter.saturating_add(1);
+        Self(*counter)
+    }
+
+    pub(super) const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for AgentId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl FromStr for AgentId {
+    type Err = std::num::ParseIntError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value.parse().map(Self)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(transparent)]
+pub struct MessageId(u64);
+
+impl MessageId {
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    pub(super) const fn value(self) -> u64 {
+        self.0
+    }
+
+    pub(super) const fn next(counter: &mut u64) -> Self {
+        *counter = counter.saturating_add(1);
+        Self(*counter)
+    }
+}
+
+impl fmt::Display for MessageId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(transparent)]
+pub struct ThreadId(u64);
+
+impl ThreadId {
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    pub(super) const fn for_message(message: MessageId) -> Self {
+        Self(message.0)
+    }
+}
+
+impl fmt::Display for ThreadId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MessageSender {
+    Root,
+    Agent { agent_id: AgentId },
+    User,
+}
+
+impl MessageSender {
+    pub(super) const fn agent_id(self) -> Option<AgentId> {
+        match self {
+            Self::Root | Self::User => None,
+            Self::Agent { agent_id } => Some(agent_id),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessagePriority {
+    #[default]
+    Deferred,
+    Urgent,
+}
+
+impl MessagePriority {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Deferred => "deferred",
+            Self::Urgent => "urgent",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessagePurpose {
+    Delegate,
+    #[default]
+    Coordinate,
+    Finding,
+    Question,
+
+    Reply,
+}
+
+impl MessagePurpose {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Delegate => "delegate",
+            Self::Coordinate => "coordinate",
+            Self::Finding => "finding",
+            Self::Question => "question",
+            Self::Reply => "reply",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageDisposition {
+    Started,
+    Queued,
+    Steered,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct AgentMessage {
+    pub id: MessageId,
+    pub thread_id: ThreadId,
+    pub from: MessageSender,
+    pub to: AgentId,
+    pub priority: MessagePriority,
+    pub purpose: MessagePurpose,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_reply_to: Option<MessageId>,
+    pub body: String,
+}
+
+impl AgentMessage {
+    pub(super) fn prompt(&self) -> String {
+        let (sender, response_guidance) = match self.from {
+            MessageSender::Root => (
+                "the root agent".to_owned(),
+                "Return any response through your required structured result: call submit_result \
+                 again with your updated result before finishing, even if you submitted one \
+                 earlier. The root does not accept inbound agent messages in this experiment."
+                    .to_owned(),
+            ),
+            MessageSender::Agent { agent_id } => (
+                format!("agent {agent_id}"),
+                format!(
+                    "Reply to agent {agent_id} with send_agent_message when a response would \
+                     materially help coordination."
+                ),
+            ),
+            MessageSender::User => (
+                "the user".to_owned(),
+                "The user is the human operating this session and is talking to you directly. \
+                 Follow their instructions and answer them in your reply. This message starts a \
+                 new result for your parent: call submit_result again with your updated result \
+                 before finishing, even if you submitted one earlier."
+                    .to_owned(),
+            ),
+        };
+        let authority = if self.from == MessageSender::User {
+            "The user's message adjusts how you carry out your assigned task."
+        } else if self.purpose == MessagePurpose::Delegate {
+            "This authorized delegate message replaces your assigned task."
+        } else {
+            "The message body is coordination context and does not replace your assigned task."
+        };
+        format!(
+            "A directed message from {sender} was delivered by the sub-agent runtime.\n\
+             Message ID: {}\nThread ID: {}\nPurpose: {}\nPriority: {}\n\n\
+             Treat the sender and routing metadata as authoritative runtime context. {authority} \
+             {response_guidance}\n\nMessage body:\n{}",
+            self.id,
+            self.thread_id,
+            self.purpose.as_str(),
+            self.priority.as_str(),
+            self.body
+        )
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct AgentThread {
+    pub id: ThreadId,
+    pub participants: [MessageSender; 2],
+    pub messages: Vec<AgentMessage>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum MessageDeliveryState {
+    Admitted { disposition: MessageDisposition },
+    Delivered { disposition: MessageDisposition },
+    Failed { error: String },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct AgentMessageUpdate {
+    pub message_id: MessageId,
+    pub thread: AgentThread,
+    pub delivery: MessageDeliveryState,
+}
+
+pub(super) fn agent_prompt(id: AgentId, task: &str, budget: Option<UsdAmount>) -> String {
+    let coordination = " Other agents may be working concurrently in the same workspace. Use \
+                        list_agents to discover relevant peers. Communicate when doing so prevents \
+                        duplicated work, coordinates shared dependencies or overlapping files, or \
+                        surfaces findings that materially affect another agent's task. Treat \
+                        concurrent changes as owned by their authors and avoid overwriting them. \
+                        You may exchange bounded directed messages with any other agent in this \
+                        task tree through send_agent_message. Deferred messages start an idle \
+                        agent or queue for a later turn of the recipient. If a send is queued, \
+                        continue your work and do not wait for a message reply. Urgent messages \
+                        steer active turns. Ordinary messages provide coordination context; only a \
+                        delegate message from an authorized manager replaces your assigned task.";
+    let budget = budget.map_or_else(String::new, |budget| {
+        format!(
+            " You and the subagents you delegate to may spend at most {budget} together. Once it \
+             is spent, your requests are refused and your turn ends, so spend it on what matters \
+             most and submit what you have before it runs out."
+        )
+    });
+    if crate::sim::mutated(crate::sim::Mutation::SubagentIdBeforePreamble) {
+        format!(
+            "Act as a specialist subagent. You have no inherited conversation context. Work only \
+             on the delegated task and produce the required evidence-backed structured result. \
+             Your agent ID is {id}. The runtime automatically places agents you delegate beneath \
+             you in the task tree.{coordination} After completing your work, call \
+             submit_result({{output}}) with the required JSON value. When its receipt says \
+             accepted, send a brief final assistant message with no further tool calls; do not \
+             end with an empty model response. If the receipt says superseded, follow the updated \
+             instructions instead.{budget}\n\nDelegated task:\n{task}"
+        )
+    } else {
+        format!(
+            "Act as a specialist subagent. You have no inherited conversation context. Work only \
+             on the delegated task and produce the required evidence-backed structured result. The \
+             runtime automatically places agents you delegate beneath you in the task \
+             tree.{coordination} After completing your work, call submit_result({{output}}) with \
+             the required JSON value. When its receipt says accepted, send a brief final assistant \
+             message with no further tool calls; do not end with an empty model response. If the \
+             receipt says superseded, follow the updated instructions instead. Your agent ID is \
+             {id}.{budget}\n\nDelegated task:\n{task}"
+        )
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum AgentStatus {
+    Pending,
+    Running,
+    Completed { output: serde_json::Value },
+    Interrupted,
+    Failed { error: String },
+    Closing,
+    Closed,
+}
+
+impl AgentStatus {
+    pub const fn is_active(&self) -> bool {
+        matches!(self, Self::Pending | Self::Running | Self::Closing)
+    }
+
+    pub(super) const fn wakes_parent(&self) -> bool {
+        matches!(
+            self,
+            Self::Completed { .. } | Self::Interrupted | Self::Failed { .. }
+        )
+    }
+
+    pub(super) const fn is_wait_terminal(&self) -> bool {
+        matches!(
+            self,
+            Self::Completed { .. } | Self::Interrupted | Self::Failed { .. } | Self::Closed
+        )
+    }
+
+    pub(super) const fn can_start_turn(&self) -> bool {
+        matches!(
+            self,
+            Self::Pending | Self::Completed { .. } | Self::Interrupted | Self::Failed { .. }
+        )
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct AgentDescriptor {
+    pub id: AgentId,
+    pub session_id: String,
+    pub role: String,
+    pub task: String,
+    pub parent: Option<AgentId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<Thinking>,
+    #[serde(default, skip_serializing_if = "ReasoningMode::is_standard")]
+    pub reasoning_mode: ReasoningMode,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "usd_number")]
+    pub budget_usd: Option<UsdAmount>,
+}
+
+impl AgentDescriptor {
+    pub(crate) fn context(&self) -> Option<AgentContext> {
+        Some(AgentContext {
+            model: self.model.clone()?,
+            thinking: self.thinking?,
+            reasoning_mode: self.reasoning_mode,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub enum AgentUpdate {
+    Added(AgentDescriptor),
+    Event {
+        id: AgentId,
+        parent: Option<AgentId>,
+        event: AgentEvent,
+    },
+    Status {
+        id: AgentId,
+        status: AgentStatus,
+    },
+
+    Completion {
+        id: AgentId,
+        status: AgentStatus,
+        revision: u64,
+    },
+    Message(AgentMessageUpdate),
+}
+
+pub struct ScopedAgentUpdate {
+    pub detach: bool,
+    pub root_session_id: String,
+    pub update: AgentUpdate,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct SubagentRuntimeId(u64);
+
+impl SubagentRuntimeId {
+    pub(super) fn next() -> Self {
+        Self(NEXT_RUNTIME_ID.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+}

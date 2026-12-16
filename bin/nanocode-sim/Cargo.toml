@@ -1,0 +1,96 @@
+[package]
+name = "nanocode-sim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Deterministic simulator for nanocode's durability stores"
+autotests = false
+autobenches = false
+
+[[bin]]
+name = "nanocode-sim"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+djs-base = { path = "../../crates/patches/djs/crates/djs-base" }
+nanocode-bytes.workspace = true
+nanocode-io.workspace = true
+nanocode = { path = "../../crates/nanocode", default-features = false, features = ["antigravity", "code-mode", "codex", "local-cells", "pi", "subagents"] }
+nanocode-agent-core.workspace = true
+nanocode-agent-types.workspace = true
+nanocode-types-core.workspace = true
+nanocode-backend-antigravity.workspace = true
+nanocode-backend-antigravity-client.workspace = true
+nanocode-backend-antigravity-tools.workspace = true
+nanocode-backend-pi.workspace = true
+nanocode-backend-pi-tools.workspace = true
+nanocode-backend-codex.workspace = true
+nanocode-code-mode.workspace = true
+nanocode-code-mode-engine.workspace = true
+nanocode-compression.workspace = true
+nanocode-digest.workspace = true
+nanocode-durability-core.workspace = true
+nanocode-partitions.workspace = true
+nanocode-scope.workspace = true
+nanocode-durability.workspace = true
+nanocode-agent-host.workspace = true
+nanocode-store-sql = { path = "../../crates/integrations/store-sql" }
+nanocode-store-sqlite.workspace = true
+rusqlite = { version = "0.38", features = ["bundled", "limits"] }
+nanocode-executor.workspace = true
+graviola.workspace = true
+nanocode-home.workspace = true
+nanocode-http.workspace = true
+nanocode-mcp.workspace = true
+nanocode-mcp-events.workspace = true
+nanocode-mcp-http.workspace = true
+nanocode-mpp.workspace = true
+nanocode-platform.workspace = true
+nanocode-process.workspace = true
+nanocode-process-contracts.workspace = true
+nanocode-sandbox = { path = "../../crates/integrations/sandbox" }
+nanocode-subagents = { workspace = true, features = ["board"] }
+rustls.workspace = true
+nanocode-sync.workspace = true
+nanocode-repo-cache.workspace = true
+nanocode-shell.workspace = true
+nanocode-workspace-fs = { workspace = true, features = ["shell"] }
+nanocode-sys.workspace = true
+nanocode-tls.workspace = true
+nanocode-turnlog.workspace = true
+nanocode-log-query.workspace = true
+nanocode-log-query-runtime.workspace = true
+nanocode-gatelog.workspace = true
+nanocode-zstd.workspace = true
+nanocode-gates.workspace = true
+nanocode-agent.workspace = true
+nanocode-tool-host.workspace = true
+nanocode-board.workspace = true
+nanocode-cost-fold.workspace = true
+nanocode-credential-pool.workspace = true
+nanocode-backend-claude-client.workspace = true
+nanocode-hands.workspace = true
+nanocode-workspace.workspace = true
+nanocode-python.workspace = true
+nanocode-python-capi.workspace = true
+nanocode-python-data.workspace = true
+nanocode-board-sync.workspace = true
+nanocode-machine.workspace = true
+nanocode-dispatch.workspace = true
+nanocode-dispatcher.workspace = true
+nanocode-live.workspace = true
+nanocode-live-fold.workspace = true
+nanocode-tool-provider.workspace = true
+nanocode-tool-runtime.workspace = true
+nanocode-websocket.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+nanocode-trace.workspace = true
+
+[lints]
+workspace = true

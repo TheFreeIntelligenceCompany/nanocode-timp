@@ -1,0 +1,57 @@
+[package]
+name = "nanocode-agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Backend-independent agent orchestration, ownership and SDK builders"
+autotests = false
+autobenches = false
+
+[dependencies]
+nanocode-digest.workspace = true
+nanocode-trace.workspace = true
+nanocode-agent-config.workspace = true
+nanocode-agent-core.workspace = true
+nanocode-platform.workspace = true
+nanocode-subagents = { workspace = true, optional = true }
+nanocode-tool-host.workspace = true
+nanocode-tool-contracts.workspace = true
+nanocode-process-contracts.workspace = true
+nanocode-sync.workspace = true
+nanocode-gatelog.workspace = true
+nanocode-gates.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[features]
+default = ["full", "board"]
+full = ["dep:nanocode-subagents"]
+board = ["nanocode-subagents?/board"]
+local-cells = ["nanocode-code-mode/local-cells"]
+
+[target.'cfg(not(nanocode_gates_only))'.dependencies]
+nanocode-durability.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+nanocode-code-mode.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+test = false
+doctest = false
+bench = false
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+nanocode-executor.workspace = true
+nanocode-gatelog.workspace = true
+nanocode-gates.workspace = true
+nanocode-durability-core.workspace = true
+serde_json.workspace = true
+
+[[test]]
+name = "gatelog_parity"

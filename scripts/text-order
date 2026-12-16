@@ -1,0 +1,676 @@
+#!/usr/bin/env python3
+"""scripts/text-order: the order nanocode's dist builds lay their hot functions out in (crates/core/sys/text.order).
+
+    scripts/text-order            profile sessions and rewrite crates/core/sys/text.order
+    scripts/text-order --check    build the profiled example and report how much of the order still names its functions
+    scripts/text-order --stale    cheap: warn when the order was generated before many commits or with another rustc
+
+Why: a dist binary's code is file-backed, and the kernel maps up to 64 KiB around every page a function runs on. With
+the functions a session runs scattered across 8 MB of .text, most of .text ends up resident, so peak RSS at small
+session sizes is mostly code. crates/core/sys/build.rs turns text.order into a linker script that places these
+functions together at the start of .text (in .text.hot), in every dist and lite build of a binary that links
+nanocode-sys (on x86_64 Linux; NANOCODE_TEXT_ORDER=0 turns it off; BOLT builds lay text out themselves).
+
+The order comes from nanocode's own sessions, not a benchmark's: crates/nanocode/examples/session_profile.rs, built
+with the dist profile, runs Claude and Codex sessions with a machine hand's tools, called from Code Mode cells and
+called directly, against a local model endpoint served here: a session created with a tool-using turn, closed (which writes its snapshot), then reopened twice, each reopen a
+cold resume in a new process followed by another tool-using turn, on gates.sqlite; and on Postgres, when one is
+reachable, three created sessions (the facade does not reopen a session on the Postgres gate log layout) (NANOCODE_TEXT_ORDER_PG=postgres://..., else a throwaway cluster when initdb is installed).
+Claude also runs as a host on the Claude SDK runs it (NANOCODE_EXAMPLE_SDK: Claude::builder over a DurableSession,
+the gate log as its turn intake), created and reopened twice on both stores, and the example allocates through
+nanocode_sys::alloc::Heap as nanocode's binaries do.
+Each run executes under valgrind's callgrind; every function that executed is kept, hottest first. Names are stored
+with their per-build hashes (v0 crate disambiguators and back-references, legacy hash suffixes, .llvm.N suffixes)
+replaced by '*', so the same order matches the functions in any binary built from this source: the CLI or
+an outside driver built with the same profile.
+"""
+import collections
+import glob
+import http.server
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+
+ROOT = subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(__file__)), "rev-parse", "--show-toplevel"], capture_output=True, text=True, check=True).stdout.strip()
+ORDER = os.path.join(ROOT, "crates", "core", "sys", "text.order")
+EXAMPLE = "session_profile"
+STALE_COMMITS = 400
+MATCH_WARN = 0.90
+
+# ---------------------------------------------------------------- names
+
+
+class V0:
+    """Walks a v0 mangled name (rustc-demangle's grammar), copying it with crate disambiguators, impl disambiguators
+    and back-references replaced by '*'. An impl's disambiguator is its index among the module's impl blocks, so it
+    moves whenever an impl is added above it; without it the same method of the same type still matches."""
+
+    B62 = re.compile(r"[0-9a-zA-Z]*_")
+    DECIMAL = re.compile(r"0|[1-9][0-9]*")
+
+    def __init__(self, s):
+        self.s, self.i, self.out = s, 0, []
+
+    def peek(self):
+        return self.s[self.i] if self.i < len(self.s) else ""
+
+    def lit(self, n):
+        self.out.append(self.s[self.i:self.i + n])
+        self.i += n
+
+    def take(self, c):
+        if self.peek() != c:
+            return False
+        self.lit(1)
+        return True
+
+    def b62(self, keep=True):
+        m = self.B62.match(self.s, self.i)
+        if not m:
+            raise ValueError("base-62 number at %d" % self.i)
+        self.out.append(m.group(0) if keep else "*")
+        self.i = m.end()
+
+    def undisambiguated(self):
+        self.take("u")
+        m = self.DECIMAL.match(self.s, self.i)
+        if not m:
+            raise ValueError("identifier at %d" % self.i)
+        n = int(m.group(0))
+        self.lit(m.end() - self.i)
+        self.take("_")
+        if self.i + n > len(self.s):
+            raise ValueError("identifier past the end")
+        self.lit(n)
+
+    def identifier(self, hashed=False):
+        if self.peek() == "s":
+            if hashed:
+                self.i += 1
+                self.b62(keep=False)
+            else:
+                self.lit(1)
+                self.b62()
+        self.undisambiguated()
+
+    def backref(self):
+        self.i += 1
+        self.b62(keep=False)
+
+    def path(self):
+        c = self.peek()
+        if c == "C":
+            self.lit(1)
+            self.identifier(hashed=True)
+        elif c == "M":
+            self.lit(1)
+            self.impl_path()
+            self.type()
+        elif c == "X":
+            self.lit(1)
+            self.impl_path()
+            self.type()
+            self.path()
+        elif c == "Y":
+            self.lit(1)
+            self.type()
+            self.path()
+        elif c == "N":
+            self.lit(2)
+            self.path()
+            self.identifier()
+        elif c == "I":
+            self.lit(1)
+            self.path()
+            while not self.take("E"):
+                self.generic_arg()
+        elif c == "B":
+            self.backref()
+        else:
+            raise ValueError("path %r at %d" % (c, self.i))
+
+    def impl_path(self):
+        if self.take("s"):
+            self.b62(keep=False)
+        self.path()
+
+    def generic_arg(self):
+        if self.take("L"):
+            self.b62()
+        elif self.take("K"):
+            self.const()
+        else:
+            self.type()
+
+    def const(self):
+        c = self.peek()
+        if c == "p":
+            self.lit(1)
+        elif c == "B":
+            self.backref()
+        elif c in ("A", "T"):
+            self.lit(1)
+            while not self.take("E"):
+                self.const()
+        elif c == "V":
+            self.lit(1)
+            self.path()
+            if self.take("T"):
+                while not self.take("E"):
+                    self.const()
+            elif self.take("S"):
+                while not self.take("E"):
+                    self.undisambiguated()
+                    self.const()
+            else:
+                self.take("U")
+        else:
+            self.type()
+            self.take("n")
+            m = re.compile(r"[0-9a-f]*_").match(self.s, self.i)
+            if not m:
+                raise ValueError("const at %d" % self.i)
+            self.lit(m.end() - self.i)
+
+    def binder(self):
+        if self.take("G"):
+            self.b62()
+
+    def type(self):
+        c = self.peek()
+        if c and c in "abcdefhijlmnopstuvxyz":
+            self.lit(1)
+        elif c and c in "CMXYNI":
+            self.path()
+        elif c == "B":
+            self.backref()
+        elif c == "A":
+            self.lit(1)
+            self.type()
+            self.const()
+        elif c and c in "SPO":
+            self.lit(1)
+            self.type()
+        elif c and c in "RQ":
+            self.lit(1)
+            if self.take("L"):
+                self.b62()
+            self.type()
+        elif c == "F":
+            self.lit(1)
+            self.binder()
+            self.take("U")
+            if self.take("K") and not self.take("C"):
+                self.undisambiguated()
+            while not self.take("E"):
+                self.type()
+            self.type()
+        elif c == "D":
+            self.lit(1)
+            self.binder()
+            while not self.take("E"):
+                self.path()
+                while self.take("p"):
+                    self.undisambiguated()
+                    self.type()
+            if self.take("L"):
+                self.b62()
+        elif c == "T":
+            self.lit(1)
+            while not self.take("E"):
+                self.type()
+        elif c == "W":
+            self.lit(1)
+            self.type()
+            self.lit(1)
+        else:
+            raise ValueError("type %r at %d" % (c, self.i))
+
+
+def canonical(name):
+    """name with its per-build hashes replaced by '*', or None when it is not a name this parses."""
+    base, dot, _ = name.partition(".")
+    if base.startswith("_R"):
+        walk = V0(base)
+        walk.out.append("_R")
+        walk.i = 2
+        m = V0.DECIMAL.match(base, 2)
+        if m and m.group(0):
+            walk.lit(m.end() - 2)
+        try:
+            walk.path()
+            if walk.i < len(base):
+                # The instantiating crate: a generic instantiated in another crate (the CLI, an outside
+                # driver) is the same function, so it matches whichever crate instantiated it.
+                kept = len(walk.out)
+                walk.path()
+                del walk.out[kept:]
+                walk.out.append("*")
+        except (ValueError, IndexError):
+            return None
+        if walk.i != len(base):
+            return None
+        out = "".join(walk.out)
+    elif base.startswith("_ZN"):
+        out = re.sub(r"17h[0-9a-f]{16}E$", "*", base)
+    elif re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", base):
+        out = base
+    else:
+        return None
+    if dot:
+        out += "*"
+    return re.sub(r"\*+", "*", out)
+
+
+def functions(binary):
+    """The function symbols of binary: name to size."""
+    out = subprocess.run(["nm", "-S", "--defined-only", binary], capture_output=True, text=True, check=True).stdout
+    found = {}
+    for line in out.splitlines():
+        fields = line.split(" ", 3)
+        if len(fields) == 4 and fields[2] in "tTwW":
+            found[fields[3]] = int(fields[1], 16)
+    return found
+
+# ---------------------------------------------------------------- the model endpoint
+
+REPLY = "Done: the workspace holds notes.txt and main.rs, and the build passes."
+STEPS = re.compile(r"steps=(\d+)")
+
+
+def claude_text(content):
+    if isinstance(content, str):
+        return content
+    return "".join(part.get("text", "") for part in content or [] if isinstance(part, dict) and part.get("type") == "text")
+
+
+def cells(work):
+    """The Code Mode cells a profiled turn runs, one per tool step: reads, commands, a search and a write, alone and
+    in parallel, through the hand's tools as a hosted session calls them."""
+    notes, main = json.dumps(os.path.join(work, "notes.txt")), json.dumps(os.path.join(work, "main.rs"))
+    return [
+        "const r = await tools.Read({ file_path: %s }); text(r)" % notes,
+        'const r = await tools.exec_command({ cmd: "ls -la && wc -l main.rs" }); text(r.output ?? JSON.stringify(r))',
+        'const [a, b] = await Promise.all([tools.Bash({ command: "grep -n hello main.rs" }), tools.Read({ file_path: %s })]);\ntext(JSON.stringify([a, b]).slice(0, 4000))' % main,
+        'await tools.Write({ file_path: %s, content: "first\\nsecond\\n" }); const r = await tools.exec_command({ cmd: "cat notes.txt" }); text(r.output ?? "")' % notes,
+    ]
+
+
+def direct(work):
+    """The tools a profiled turn calls directly, one per tool step, when the model has no Code Mode."""
+    notes, main = os.path.join(work, "notes.txt"), os.path.join(work, "main.rs")
+    return [
+        ("Read", {"file_path": notes}),
+        ("Bash", {"command": "ls -la && wc -l main.rs", "description": "List the workspace"}),
+        ("Read", {"file_path": main}),
+        ("Write", {"file_path": notes, "content": "first\nsecond\n"}),
+    ]
+
+
+def claude_action(body, work):
+    messages = body.get("messages") or []
+
+    def parts(message):
+        content = message.get("content")
+        return content if isinstance(content, list) else []
+
+    def prompt_text(message):
+        content = message.get("content")
+        if isinstance(content, str):
+            return content
+        if any(isinstance(p, dict) and p.get("type") == "tool_result" for p in parts(message)):
+            return ""
+        return "".join(p.get("text", "") for p in parts(message) if isinstance(p, dict) and p.get("type") == "text")
+
+    prompt = max((i for i, m in enumerate(messages) if m.get("role") == "user" and prompt_text(m)), default=-1)
+    wanted = STEPS.search(prompt_text(messages[prompt])) if prompt >= 0 else None
+    done = sum(1 for m in messages[prompt + 1:] for p in parts(m) if isinstance(p, dict) and p.get("type") == "tool_result")
+    names = {tool.get("name") for tool in body.get("tools") or []}
+    if wanted and done < int(wanted.group(1)):
+        if "exec" in names:
+            plan = cells(work)
+            return "exec", {"code": plan[done % len(plan)]}
+        plan = [step for step in direct(work) if step[0] in names]
+        if plan:
+            return plan[done % len(plan)]
+    return None, REPLY
+
+
+def responses_action(body, work):
+    items = body.get("input") or []
+    if isinstance(items, str):
+        items = [{"role": "user", "content": items}]
+
+    def text(item):
+        content = item.get("content")
+        if isinstance(content, str):
+            return content
+        return "".join(part.get("text", "") for part in content or [] if isinstance(part, dict))
+
+    last = max((i for i, item in enumerate(items) if item.get("role") == "user"), default=-1)
+    wanted = STEPS.search(text(items[last])) if last >= 0 else None
+    done = sum(1 for item in items[last + 1:] if str(item.get("type", "")).endswith("call_output"))
+    offered = [*(body.get("tools") or []), *(tool for item in items if item.get("type") == "additional_tools" for tool in item.get("tools") or [])]
+    while any(tool.get("type") == "namespace" for tool in offered):
+        offered = [n for tool in offered for n in (tool.get("tools") or [] if tool.get("type") == "namespace" else [tool])]
+    tools = {(tool.get("type"), tool.get("name")) for tool in offered}
+    if wanted and done < int(wanted.group(1)):
+        plan = cells(work)
+        if ("custom", "exec") in tools:
+            return "custom_tool_call", "exec", plan[done % len(plan)]
+        if ("function", "exec_command") in tools:
+            commands = ["cat notes.txt", "ls -la && wc -l main.rs", "grep -n hello main.rs", "printf 'first\\nsecond\\n' > notes.txt && cat notes.txt"]
+            return "function_call", "exec_command", json.dumps({"cmd": commands[done % len(commands)]})
+    return "message", None, REPLY
+
+
+class Endpoint(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    count = 0
+    work = ""
+
+    def log_message(self, *args):
+        pass
+
+    def chunk(self, frame):
+        self.wfile.write(b"%x\r\n%s\r\n" % (len(frame), frame))
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
+        Endpoint.count += 1
+        n = Endpoint.count
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.send_header("transfer-encoding", "chunked")
+        self.send_header("connection", "keep-alive")
+        self.end_headers()
+        if self.path.endswith("/messages"):
+            self.claude(body, n)
+        elif self.path.endswith("/responses"):
+            self.openai(body, n)
+        self.wfile.write(b"0\r\n\r\n")
+        self.wfile.flush()
+
+    def claude(self, body, n):
+        def send(kind, data):
+            self.chunk(("event: %s\ndata: %s\n\n" % (kind, json.dumps({"type": kind, **data}))).encode())
+
+        usage = {"input_tokens": 1000, "output_tokens": 1, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
+        send("message_start", {"message": {"id": "msg_%d" % n, "type": "message", "role": "assistant", "model": body.get("model", "claude"), "content": [], "stop_reason": None, "stop_sequence": None, "usage": usage}})
+        name, payload = claude_action(body, Endpoint.work)
+        send("content_block_start", {"index": 0, "content_block": {"type": "text", "text": ""}})
+        words = re.findall(r"\S*\s*", "Checking the workspace." if name else payload)
+        for word in words:
+            if word:
+                send("content_block_delta", {"index": 0, "delta": {"type": "text_delta", "text": word}})
+        send("content_block_stop", {"index": 0})
+        if name:
+            send("content_block_start", {"index": 1, "content_block": {"type": "tool_use", "id": "toolu_%d" % n, "name": name, "input": {}}})
+            send("content_block_delta", {"index": 1, "delta": {"type": "input_json_delta", "partial_json": json.dumps(payload)}})
+            send("content_block_stop", {"index": 1})
+        send("message_delta", {"delta": {"stop_reason": "tool_use" if name else "end_turn", "stop_sequence": None}, "usage": {"output_tokens": 20}})
+        send("message_stop", {})
+
+    def openai(self, body, n):
+        def send(event):
+            self.chunk(("event: %s\ndata: %s\n\n" % (event["type"], json.dumps(event))).encode())
+
+        rid, msg = "resp_%d" % n, "msg_%d" % n
+        usage = {"input_tokens": 1000, "input_tokens_details": {"cached_tokens": 0}, "output_tokens": 20, "output_tokens_details": {"reasoning_tokens": 0}, "total_tokens": 1020}
+        send({"type": "response.created", "response": {"id": rid, "status": "in_progress", "output": []}})
+        kind, name, payload = responses_action(body, Endpoint.work)
+        if kind == "message":
+            send({"type": "response.output_item.added", "output_index": 0, "item": {"type": "message", "id": msg, "role": "assistant", "status": "in_progress", "content": []}})
+            send({"type": "response.content_part.added", "item_id": msg, "output_index": 0, "content_index": 0, "part": {"type": "output_text", "text": "", "annotations": []}})
+            for seq, word in enumerate(re.findall(r"\S*\s*", payload)):
+                if word:
+                    send({"type": "response.output_text.delta", "item_id": msg, "output_index": 0, "content_index": 0, "delta": word, "sequence_number": seq})
+            part = {"type": "output_text", "text": payload, "annotations": []}
+            item = {"type": "message", "id": msg, "role": "assistant", "status": "completed", "content": [part]}
+            send({"type": "response.output_text.done", "item_id": msg, "output_index": 0, "content_index": 0, "text": payload})
+            send({"type": "response.content_part.done", "item_id": msg, "output_index": 0, "content_index": 0, "part": part})
+        else:
+            field, delta = ("arguments", "response.function_call_arguments.delta") if kind == "function_call" else ("input", "response.custom_tool_call_input.delta")
+            item = {"type": kind, "id": "call_%d" % n, "call_id": "call_%d" % n, "name": name, field: payload, "status": "completed"}
+            send({"type": "response.output_item.added", "output_index": 0, "item": {**item, field: "", "status": "in_progress"}})
+            send({"type": delta, "item_id": item["id"], "output_index": 0, "delta": payload})
+        send({"type": "response.output_item.done", "output_index": 0, "item": item})
+        send({"type": "response.completed", "response": {"id": rid, "status": "completed", "output": [item], "usage": usage}})
+
+# ---------------------------------------------------------------- profiling
+
+
+def target_dir():
+    out = subprocess.run(["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    return json.loads(out)["target_directory"]
+
+
+def build():
+    # Unordered and with symbols (callgrind names code past a first .text.hot '???'); built here, where the build
+    # script sees NANOCODE_TEXT_ORDER.
+    env = dict(os.environ, CARGO_PROFILE_DIST_STRIP="none", NANOCODE_TEXT_ORDER="0", SHIPPY_REMOTE_BUILD="0")
+    subprocess.run(["cargo", "build", "--locked", "--profile", "dist", "-p", "nanocode", "--example", EXAMPLE], cwd=ROOT, env=env, check=True)
+    return os.path.join(target_dir(), "dist", "examples", EXAMPLE)
+
+
+def postgres(scratch):
+    url = os.environ.get("NANOCODE_TEXT_ORDER_PG")
+    if url:
+        return url, None
+    found = sorted(glob.glob("/usr/lib/postgresql/*/bin/initdb"))
+    initdb = shutil.which("initdb") or (found[-1] if found else None)
+    if not initdb:
+        print("text-order: no Postgres (set NANOCODE_TEXT_ORDER_PG or install initdb): profiling gates.sqlite only", file=sys.stderr)
+        return None, None
+    data, sock = os.path.join(scratch, "pg"), os.path.join(scratch, "pgsock")
+    os.makedirs(sock)
+    bindir = os.path.dirname(initdb)
+    subprocess.run([initdb, "-D", data, "-U", "nc", "-A", "trust"], check=True, stdout=subprocess.DEVNULL)
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    subprocess.run([os.path.join(bindir, "pg_ctl"), "-D", data, "-o", "-p %d -k %s -c listen_addresses=127.0.0.1" % (port, sock), "-l", os.path.join(scratch, "pg.log"), "-w", "start"], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([os.path.join(bindir, "createdb"), "-h", "127.0.0.1", "-p", str(port), "-U", "nc", "gates"], check=True)
+    return "postgres://nc@127.0.0.1:%d/gates" % port, lambda: subprocess.run([os.path.join(bindir, "pg_ctl"), "-D", data, "-m", "fast", "stop"], stdout=subprocess.DEVNULL)
+
+
+def sessions(binary, scratch, base, pg, under):
+    """Runs the profiled sessions; under(name) is the command prefix for one run."""
+    work = os.path.join(scratch, "work")
+    os.makedirs(work, exist_ok=True)
+    env = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG")}
+    env.update({"HOME": scratch, "NANOCODE_EXAMPLE_API_BASE": base, "OPENAI_API_KEY": "profile", "ANTHROPIC_API_KEY": "profile", "NANOCODE_TELEMETRY": "off"})
+    stores = [("sqlite", os.path.join(scratch, "gates"))] + ([("pg", pg)] if pg else [])
+    runs = 0
+    for label, store in stores:
+        for backend in ("claude", "codex"):
+            for mode in ("cells", "direct"):
+                runs += session(binary, work, dict(env, **({"NANOCODE_EXAMPLE_DIRECT": "1"} if mode == "direct" else {})), label, store, backend, mode, under)
+        runs += session(binary, work, dict(env, NANOCODE_EXAMPLE_SDK="1"), label, store, "claude", "sdk", under)
+    return runs
+
+
+def session(binary, work, env, label, store, backend, mode, under):
+    with open(os.path.join(work, "notes.txt"), "w") as f:
+        f.write("first\nsecond\n")
+    with open(os.path.join(work, "main.rs"), "w") as f:
+        f.write('fn main() {\n    println!("hello");\n}\n')
+    session_id = "-"
+    for step, prompt in enumerate(["Look around the workspace steps=4", "Check main.rs again steps=2", "Summarize steps=0"]):
+        if label == "pg" and mode != "sdk":
+            # The facade's open_session does not find a session on the Postgres gate log layout (unknown session),
+            # so Postgres runs create a session per prompt: its writes, close and snapshot.
+            session_id = "-"
+        name = "%s-%s-%s-%d" % (label, backend, mode, step)
+        done = subprocess.run(under(name) + [binary, backend, store, session_id, prompt], env=env, cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if done.returncode != 0:
+            sys.exit("text-order: %s failed (exit %d):\n%s" % (name, done.returncode, done.stderr[-3000:]))
+        m = re.search(r"^session (\S+)", done.stderr, re.M)
+        if not m:
+            sys.exit("text-order: %s printed no session id:\n%s" % (name, done.stderr[-2000:]))
+        session_id = m.group(1)
+    return 3
+
+
+def executed(path, symbols):
+    """Instructions per function of the profiled binary (names in symbols) in one callgrind output. Matched by name,
+    not by callgrind's object: valgrind names the object of code past a first text section '???'."""
+    cost = collections.Counter()
+    names, fn, call = {}, None, False
+    for line in open(path, errors="replace"):
+        if line.startswith(("fn=", "cfn=")):
+            m = re.match(r"c?fn=\((\d+)\)(?: (.*))?", line.rstrip("\n"))
+            if m and m.group(2):
+                names[m.group(1)] = m.group(2)
+            if line.startswith("fn="):
+                fn = re.sub(r"'\d+$", "", names.get(m.group(1), ""))
+                fn = fn if fn in symbols else None
+        elif line.startswith("calls="):
+            call = True
+        elif line[:1].isdigit() or line[:1] in "+-*":
+            if call:
+                call = False
+                continue
+            fields = line.split()
+            if fn and len(fields) >= 2:
+                cost[fn] += int(fields[1])
+    return {name: ir for name, ir in cost.items() if ir > 0}
+
+
+def ordered(runs):
+    """runs: {(store, backend, mode, step): {function: instructions}}. Functions every kind of session runs come
+    first (both backends, and with tools called directly, not only from Code Mode cells), then one backend's own
+    loop, then Code Mode's engine (functions both backends ran only in cells): a binary that runs part of nanocode
+    finds the part it shares with every session packed together, and one backend's loop finds its own part in one
+    run. Within a group, functions more of their backend's runs ran come first, then the hottest."""
+    seen, total = collections.defaultdict(set), collections.Counter()
+    per_backend = collections.Counter(run[1] for run in runs)
+    for run, costs in runs.items():
+        for name, ir in costs.items():
+            seen[name].add(run)
+            total[name] += ir
+
+    def key(name):
+        backends = {run[1] for run in seen[name]}
+        modes = {run[2] for run in seen[name]}
+        group = 0 if len(backends) > 1 and "direct" in modes else 2 if len(backends) > 1 else 1
+        share = len(seen[name]) / sum(per_backend[b] for b in backends)
+        return (group, min(backends) if group == 1 else "", -share, -total[name], name)
+
+    return sorted(seen, key=key)
+
+
+def header(lines, comment):
+    return "".join("# %s\n" % line for line in lines) + comment
+
+
+def generate():
+    if not shutil.which("valgrind"):
+        sys.exit("text-order: needs valgrind (callgrind) on PATH")
+    binary = build()
+    symbols = functions(binary)
+    scratch = tempfile.mkdtemp(prefix="text-order-")
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Endpoint)
+    Endpoint.work = os.path.join(scratch, "work")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = "http://127.0.0.1:%d/v1" % server.server_address[1]
+    pg, stop = postgres(scratch)
+    out = os.path.join(scratch, "callgrind")
+    os.makedirs(out)
+    try:
+        import resource
+        resource.setrlimit(resource.RLIMIT_NOFILE, (65536, 65536))
+    except (ValueError, OSError):
+        pass
+    try:
+        runs = sessions(binary, scratch, base, pg, lambda name: ["valgrind", "-q", "--tool=callgrind", "--demangle=no", "--callgrind-out-file=%s/%s.%%p" % (out, name)])
+    finally:
+        if stop:
+            stop()
+        server.shutdown()
+    profiles = {}
+    for path in glob.glob(os.path.join(out, "*")):
+        store, backend, mode, step = os.path.basename(path).split(".")[0].split("-")
+        profiles[(store, backend, mode, step)] = executed(path, symbols)
+    hot = ordered(profiles)
+    seen, order = set(), []
+    for name in hot:
+        pattern = canonical(name)
+        if pattern and pattern not in seen:
+            seen.add(pattern)
+            order.append(pattern)
+    commit = subprocess.run(["git", "-C", ROOT, "log", "-1", "--format=%cI %H"], capture_output=True, text=True, check=True).stdout.strip()
+    rustc = subprocess.run(["rustc", "--version"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
+    kib = sum(symbols[name] for name in hot) // 1024
+    lines = [
+        "Generated by scripts/text-order: the functions nanocode's own sessions run, in the order crates/core/sys/build.rs",
+        "lays them out at the start of .text. Regenerate with scripts/text-order; --check measures staleness.",
+        "commit %s" % commit,
+        "rustc %s" % rustc,
+        "sessions %d (claude and codex, and claude on the SDK; gates.sqlite%s), %d functions, %d KiB" % (runs, " and Postgres" if pg else "", len(order), kib),
+    ]
+    with open(ORDER, "w") as f:
+        f.write(header(lines, "") + "".join(p + "\n" for p in order))
+    shutil.rmtree(scratch, ignore_errors=True)
+    print("text-order: %d functions (%d KiB) from %d sessions -> %s" % (len(order), kib, runs, os.path.relpath(ORDER, ROOT)))
+
+
+def patterns():
+    meta, order = {}, []
+    for line in open(ORDER):
+        line = line.rstrip("\n")
+        if line.startswith("#"):
+            key, _, value = line[2:].partition(" ")
+            meta[key] = value
+        elif line:
+            order.append(line)
+    return meta, order
+
+
+def check(binary=None):
+    binary = binary or build()
+    names = {canonical(name) for name in functions(binary)}
+    _, order = patterns()
+    matched = sum(1 for p in order if p in names)
+    share = matched / max(len(order), 1)
+    print("text-order: %d of %d ordered functions (%.1f%%) still name a function of %s" % (matched, len(order), 100 * share, os.path.basename(binary)))
+    if share < MATCH_WARN:
+        print("text-order: WARNING: the order is stale; run scripts/text-order", file=sys.stderr)
+        return 1
+    return 0
+
+
+def stale():
+    meta, _ = patterns()
+    date, _, commit = meta.get("commit", "").partition(" ")
+    notes = []
+    count = subprocess.run(["git", "-C", ROOT, "rev-list", "--count", "--since=%s" % date, "HEAD", "--", "crates", "bin", "Cargo.lock"], capture_output=True, text=True)
+    since = count.stdout.strip() if count.returncode == 0 and date else "?"
+    if since != "?" and int(since) > STALE_COMMITS:
+        notes.append("%s commits touched the code since %s" % (since, date[:10]))
+    rustc = subprocess.run(["rustc", "--version"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    if meta.get("rustc") and rustc and meta["rustc"] != rustc:
+        notes.append("generated with %s, building with %s" % (meta["rustc"], rustc))
+    if notes:
+        print("text order may be stale: %s; scripts/text-order --check measures it, scripts/text-order regenerates it" % "; ".join(notes))
+        return 1
+    print("text order from %s at %s, %s commits to the code since" % (date[:10], commit[:12], since))
+    return 0
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    if args[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+    elif args[:1] == ["--check"]:
+        sys.exit(check(args[1] if len(args) > 1 else None))
+    elif args[:1] == ["--stale"]:
+        sys.exit(stale())
+    else:
+        generate()

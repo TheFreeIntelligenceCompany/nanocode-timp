@@ -1,0 +1,174 @@
+use nanocode_sys::sha256::{ROUND_CONSTANTS, Sha256Instructions};
+
+use crate::pending::{Pending, words_be};
+
+const BLOCK_BYTES: usize = 64;
+const MESSAGE_WORDS: usize = 16;
+const SHA224_OUTPUT_BYTES: usize = 28;
+const SHA256_OUTPUT_BYTES: usize = 32;
+
+const SHA224_INITIAL: [u32; 8] = [
+    0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4,
+];
+
+const SHA256_INITIAL: [u32; 8] = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
+
+#[derive(Clone, Debug)]
+struct Engine {
+    state: [u32; 8],
+    pending: Pending<BLOCK_BYTES>,
+}
+
+impl Engine {
+    const fn new(initial: [u32; 8]) -> Self {
+        Self {
+            state: initial,
+            pending: Pending::new(),
+        }
+    }
+
+    fn update(&mut self, bytes: &[u8]) {
+        self.pending
+            .absorb(bytes, |blocks| compress(&mut self.state, blocks));
+    }
+
+    fn finalize(&self) -> [u32; 8] {
+        let mut state = self.state;
+        let bits = u64::try_from(self.pending.absorbed_bits())
+            .expect("FIPS 180-4 bounds a SHA-256 message below 2^64 bits");
+        self.pending
+            .pad(&bits.to_be_bytes(), |blocks| compress(&mut state, blocks));
+        state
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Sha224(Engine);
+
+impl Default for Sha224 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sha224 {
+    pub const OUTPUT_BYTES: usize = SHA224_OUTPUT_BYTES;
+
+    pub const fn new() -> Self {
+        Self(Engine::new(SHA224_INITIAL))
+    }
+
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    pub fn finalize(&self) -> [u8; SHA224_OUTPUT_BYTES] {
+        words_be(self.0.finalize().map(u32::to_be_bytes))
+    }
+
+    pub fn digest(bytes: &[u8]) -> [u8; SHA224_OUTPUT_BYTES] {
+        let mut hasher = Self::new();
+        hasher.update(bytes);
+        hasher.finalize()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Sha256(Engine);
+
+impl Default for Sha256 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sha256 {
+    pub const OUTPUT_BYTES: usize = SHA256_OUTPUT_BYTES;
+
+    pub const fn new() -> Self {
+        Self(Engine::new(SHA256_INITIAL))
+    }
+
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    pub fn finalize(&self) -> [u8; SHA256_OUTPUT_BYTES] {
+        words_be(self.0.finalize().map(u32::to_be_bytes))
+    }
+
+    pub fn digest(bytes: &[u8]) -> [u8; SHA256_OUTPUT_BYTES] {
+        let mut hasher = Self::new();
+        hasher.update(bytes);
+        hasher.finalize()
+    }
+}
+
+fn compress(state: &mut [u32; 8], blocks: &[[u8; BLOCK_BYTES]]) {
+    match Sha256Instructions::detect() {
+        Some(instructions) => instructions.compress(state, blocks),
+        None => compress_portable(state, blocks),
+    }
+}
+
+fn compress_portable(state: &mut [u32; 8], blocks: &[[u8; BLOCK_BYTES]]) {
+    for block in blocks {
+        let mut words = [0u32; MESSAGE_WORDS];
+        for (word, bytes) in words.iter_mut().zip(block.as_chunks::<4>().0) {
+            *word = u32::from_be_bytes(*bytes);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+        macro_rules! sha256_round {
+            ($index:expr) => {{
+                let index: usize = $index;
+                let word = if index < MESSAGE_WORDS {
+                    words[index]
+                } else {
+                    let early = words[(index + 1) % MESSAGE_WORDS];
+                    let late = words[(index + 14) % MESSAGE_WORDS];
+                    let s0 = early.rotate_right(7) ^ early.rotate_right(18) ^ (early >> 3);
+                    let s1 = late.rotate_right(17) ^ late.rotate_right(19) ^ (late >> 10);
+                    words[index % MESSAGE_WORDS] = words[index % MESSAGE_WORDS]
+                        .wrapping_add(s0)
+                        .wrapping_add(words[(index + 9) % MESSAGE_WORDS])
+                        .wrapping_add(s1);
+                    words[index % MESSAGE_WORDS]
+                };
+                let first = h
+                    .wrapping_add(e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25))
+                    .wrapping_add((e & f) ^ (!e & g))
+                    .wrapping_add(ROUND_CONSTANTS[index])
+                    .wrapping_add(word);
+                let second = (a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22))
+                    .wrapping_add((a & b) ^ (a & c) ^ (b & c));
+                h = g;
+                g = f;
+                f = e;
+                e = d.wrapping_add(first);
+                d = c;
+                c = b;
+                b = a;
+                a = first.wrapping_add(second);
+            }};
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            #[allow(dead_code)]
+            fn keep_rounds_64_macro() {
+                rounds_64!(_index {});
+            }
+            for index in 0..64 {
+                sha256_round!(index);
+            }
+        }
+        #[cfg(not(target_family = "wasm"))]
+        rounds_64!(index {
+            sha256_round!(index);
+        });
+        for (slot, value) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+            *slot = slot.wrapping_add(value);
+        }
+    }
+}

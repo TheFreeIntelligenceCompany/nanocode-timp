@@ -1,0 +1,19 @@
+warning: constant `GIT_STATUS_LIMIT` is never used
+   --> crates/backends/claude/src/environment.rs:136:7
+    |
+136 | const GIT_STATUS_LIMIT: usize = 2000;
+    |       ^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+--
+warning: `nanocode-backend-claude` (lib) generated 1 warning
+    Finished `dev` profile [unoptimized] target(s) in 9.38s
+--seeds 1..65 --scenario backend_facts :: RESULT seeds=1..65 scenario=backend_facts mutation=none passed=64 failed=0 twice=false
+--seeds 1..9 --scenario backend_facts --twice :: RESULT seeds=1..9 scenario=backend_facts mutation=none passed=8 failed=0 twice=true
+--seeds 1..65 --scenario write_set --subject runtime :: RESULT seeds=1..65 scenario=write_set layout=Mws mutation=none passed=64 failed=0 twice=false stats=derivable_entries=0,disk_bytes=0,entries=0,envelope_allowance=0,envelope_bytes=0,gates=0,live_span_max=0,must_bytes=0,plain_bytes=0,reply_gates=0,resu
+--seeds 1..65 --scenario write_set --subject runtime_deferred :: RESULT seeds=1..65 scenario=write_set layout=Mws mutation=none passed=64 failed=0 twice=false stats=deferred_announced=128,deferred_appends=389,deferred_requests=588,deferred_turns=228,derivable_entries=0,disk_bytes=0,entries=0,envelope_allowance=0,e
+--seeds 1..17 --scenario write_set --subject core :: RESULT seeds=1..17 scenario=write_set layout=Mws mutation=none passed=16 failed=0 twice=false stats=acks=2792,compactions=1143,deduped=267,derivable_entries=0,disk_bytes=72180911,effects=269,entries=26003,envelope_allowance=1880813,envelope_bytes=568
+--seeds 0..64 --scenario steer_carry :: RESULT seeds=0..64 scenario=steer_carry mutation=none passed=64 failed=0 twice=false stats=CarryStats { seeds: 64, cases: 4160, epochs: 6656, crashes: 2688, model_calls: 18752, fact_requests: 7424, compactions: 768, gates: 8064, gates_read: 6528 }
+--seeds 1..21 --scenario backend_facts --mutation compaction_forgets_lasting :: MUTATION compaction_forgets_lasting caught by 5 seeds
+--seeds 1..21 --scenario backend_facts --mutation compaction_stays_harness :: MUTATION compaction_stays_harness caught by 14 seeds
+all-done

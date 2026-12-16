@@ -1,0 +1,10 @@
+sql_schema session_log_order 1
+sqlite
+  CREATE TABLE IF NOT EXISTS nanocode_formats (component TEXT PRIMARY KEY, version INTEGER NOT NULL) WITHOUT ROWID
+  DROP INDEX IF EXISTS log_turns_tail
+  DROP INDEX IF EXISTS log_turns_status
+  CREATE INDEX IF NOT EXISTS log_turns_order ON log_turns (scope, tail_first)
+  INSERT INTO nanocode_formats (component, version) VALUES (?1, CAST(?2 AS INTEGER)) ON CONFLICT (component) DO UPDATE SET version = excluded.version -- session_log_order, 1
+postgres
+  CREATE TABLE IF NOT EXISTS nanocode_formats (component TEXT PRIMARY KEY, version BIGINT NOT NULL)
+  INSERT INTO nanocode_formats (component, version) VALUES ($1::text, CAST($2::text AS BIGINT)) ON CONFLICT (component) DO UPDATE SET version = excluded.version -- session_log_order, 1

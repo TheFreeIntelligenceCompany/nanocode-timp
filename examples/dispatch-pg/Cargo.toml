@@ -1,0 +1,31 @@
+[package]
+name = "nanocode-dispatch-pg"
+autotests = false
+autobenches = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "Apache-2.0"
+repository.workspace = true
+description = "Dispatcher::pass on a real Postgres board: log commits and SQL transactions per agent start"
+
+[[bin]]
+name = "dispatch-pg"
+path = "src/main.rs"
+test = false
+bench = false
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+nanocode-board.workspace = true
+nanocode-dispatch.workspace = true
+nanocode-dispatcher.workspace = true
+nanocode-durability-core.workspace = true
+nanocode-executor.workspace = true
+nanocode-partitions.workspace = true
+nanocode-scope.workspace = true
+nanocode-store-sql = { path = "../../crates/integrations/store-sql" }
+nanocode-turnlog.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,45 @@
+[package]
+name = "nanocode-gates"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Minimum write set sessions: one owning writer per session over a GateStore, with uncertain-append resolution, fencing, reconciliation of open effects and compaction"
+autotests = false
+autobenches = false
+
+[dependencies]
+nanocode-durability-core.workspace = true
+nanocode-gatelog.workspace = true
+nanocode-platform.workspace = true
+nanocode-sync.workspace = true
+nanocode-tool-contracts.workspace = true
+nanocode-tool-host.workspace = true
+nanocode-trace.workspace = true
+nanocode-workspace-fs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(all(target_family = "wasm", not(nanocode_gates_only)))'.dependencies]
+nanocode-code-mode.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+nanocode-bytes.workspace = true
+nanocode-executor.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+test = false
+doctest = false
+bench = false
+
+[[test]]
+name = "cells_forget"
+
+[[test]]
+name = "cells_parity"

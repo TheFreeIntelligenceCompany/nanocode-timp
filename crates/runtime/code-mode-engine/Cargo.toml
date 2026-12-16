@@ -1,0 +1,46 @@
+[package]
+name = "nanocode-code-mode-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "JavaScript cell execution for Code Mode on native and WASM hosts"
+autotests = false
+autobenches = false
+
+[features]
+default = ["builtins"]
+builtins = []
+
+[dependencies]
+nanocode-cell-journal.workspace = true
+nanocode-compression.workspace = true
+nanocode-platform.workspace = true
+nanocode-sync.workspace = true
+nanocode-sys.workspace = true
+nanocode-tool-contracts.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+nanocode-digest.workspace = true
+nanocode-trace.workspace = true
+
+[build-dependencies]
+djs-embed.workspace = true
+nanocode-compression.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+djs-embed.workspace = true
+nanocode-executor.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+djs-embed = { package = "nanocode-djs-embed", version = "1.0.0", path = "../../patches/djs/crates/djs-embed", default-features = false, features = ["unicode"] }
+
+[lints]
+workspace = true
+
+[lib]
+test = false
+doctest = false
+bench = false

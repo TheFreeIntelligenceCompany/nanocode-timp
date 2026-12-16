@@ -1,0 +1,13 @@
+format nanocode-session-checkpoint/1
+reencoded identical
+session golden-child
+family HarnessFamily(BackendId("claude"))
+model ModelSelection { backend: BackendId("claude"), model: "claude-sonnet-5-5" }
+thinking high
+reasoning_mode Standard
+service_tier None
+lineage Lineage { root_session_id: "golden-root", parent_session_id: Some("golden-root"), origin: Subagent, depth: 1 }
+conversation golden-conversation
+turn Some("golden-turn")
+has_conversation true
+payload {"cursor":3,"messages":[{"role":"user","text":"first\nsecond"}],"nested":{"b":1,"a":[true,null,1.5,-2]}}

@@ -1,0 +1,28 @@
+[package]
+name = "nanocode-gatelog"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Minimum write set durability: gate records, content chunks, the live context index, the gate writer and its store contract"
+autotests = false
+autobenches = false
+
+[dependencies]
+nanocode-digest.workspace = true
+nanocode-durability-core.workspace = true
+nanocode-machine.workspace = true
+nanocode-platform.workspace = true
+nanocode-sync.workspace = true
+nanocode-zstd.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+test = false
+doctest = false
+bench = false

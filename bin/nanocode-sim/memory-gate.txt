@@ -1,0 +1,45 @@
+# Backend/mode combos nc-build check runs under nanocode-sim --memory --memory-gate (docs/memory-invariant.md).
+# Add a combo here once it holds the invariant on master. A combo=retained line gates retained and prefix only,
+# for a combo whose load transient is still open.
+# peak_bytes: the combo's largest live heap at the end of a step, absolute, under the defaults in nc-build's run
+# order, the maximum of 15 runs (release and fast profiles, 1 to 24 cores, rustc 1.100.0 and 1.100.1).
+# margin_bytes: six times the largest per-combo standard deviation of those runs (claude/paged, 1086 B).
+# A step whose peak passes peak_bytes + margin_bytes breaches PEAK.
+# A line may set its own turns=, rounds=, profile= and rule=index (retained <= M x messages + C).
+# budget=BYTES gives the session store Budget::bounded(BYTES), releases the Claude formats and
+# model_out_refs, and gates the peak at BYTES. In log mode the outputs must be written by reference.
+# threads=on sends Claude's requests through message threads.
+# --scenario memory runs each report line with a budget, judged on its wire prefix and its references.
+# slope_ppm=N gates the retained bytes a run gains per million bytes of history after its first turn
+# (SLOPE), what a session keeps for each record it commits.
+# reopen_bytes=N gates the heap of each reopen (warm, cold) at N and flat within 2x of the first, or
+# with flat=plateau within 1.25x of the earlier half's highest, for a budget whose records fill a share; row_bytes=N is the
+# host's row limit (default Cloudflare's 8388608), and every combo gates its largest durable write at it.
+# formats=released runs the case with the unreleased formats released, as the sim runs them.
+# rebuilt=on reruns the line from a copy of the simulator with another modified time: a run whose durable
+# bytes differ breaches BUILD.
+# A combo=limits line gates only PREFIX, REPLAY and the host limits (BUDGET, WRITE, REOPEN, FLAT, TAIL, REPARSE).
+# A combo=peak line gates everything but RETAINED and TRANSIENT, for a combo whose retained and
+# transient bounds are still open: Gemini keeps its contents as parsed values rather than one owner JSON.
+# nc-build runs the lines in this order, so peak_bytes holds for a line only in its place here.
+# A combo=report line is not run by nc-build check; run it with --memory --only '<line>'.
+# A combo=measure line runs only under --memory --only: a long case, neither nc-build nor --scenario memory.
+claude/paged peak_bytes=13750000 margin_bytes=6518
+claude/memo peak_bytes=14120000 margin_bytes=6518
+claude/reload peak_bytes=14120000 margin_bytes=6518
+claude/replay peak_bytes=14120000 margin_bytes=6518
+codex/paged peak_bytes=22536513 margin_bytes=6518
+codex/memo peak_bytes=22447768 margin_bytes=6518
+codex/reload peak_bytes=22447514 margin_bytes=6518
+codex/replay peak_bytes=22667000 margin_bytes=6518
+claude/paged budget=67108864 peak_bytes=19650000 margin_bytes=6518
+claude/memo turns=192 rounds=2 profile=tools compact=32 peak_bytes=3520000 margin_bytes=6518
+gemini/paged=peak peak_bytes=18423075 margin_bytes=1048576
+# The input line on a gate log session store (agent-host gate_sessions over the sole-writer SQLite gate log), both formats.
+claude/gates=report profile=input turns=1 rounds=1 budget=8388608 formats=default peak_bytes=42635340 margin_bytes=6518
+claude/gates=report profile=input turns=1 rounds=1 budget=8388608 formats=released peak_bytes=42635341 margin_bytes=6518
+claude/gates turns=48 rounds=3 profile=tools compact=16 budget=8388608 slope_ppm=900000 peak_bytes=3150000 margin_bytes=6518
+claude/gates_reopen turns=48 rounds=3 profile=tools compact=16 budget=8388608 reopen_bytes=3750000 peak_bytes=3750000 margin_bytes=6518
+claude/gates_reopen turns=96 rounds=1 compact=12 budget=8388608 flat=plateau reopen_bytes=1650000 peak_bytes=2200000 margin_bytes=6518
+claude/gates turns=96 rounds=3 profile=tools compact=16 budget=8388608 flat=plateau slope_ppm=500000 peak_bytes=3400000 margin_bytes=6518
+claude/gates_reopen turns=96 rounds=3 profile=tools compact=16 budget=8388608 flat=plateau reopen_bytes=3650000 peak_bytes=3650000 margin_bytes=6518

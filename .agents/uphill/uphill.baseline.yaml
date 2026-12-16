@@ -1,0 +1,235 @@
+# Each measurement's `baseline`, the size, count, or check `uphill --update` accepted, and its
+# `target`. Edit a target here, and each run reports what changed since the baseline.
+
+speed:
+  startup: { target: 5.8ms }
+  tui-first-frame: { target: 8660µs }
+  tui-ready: { target: 12ms }
+  tui-ttft: { target: 8020µs }
+  exec-ttft:
+    "*": { target: 18.1ms }
+    claude: { target: 17.2ms }
+    codex: { target: 18.1ms }
+  exec-turn:
+    "*": { target: 20.8ms }
+    claude: { target: 19.9ms }
+    codex: { target: 20.8ms }
+  tool-turn:
+    "*": { target: 75.1ms }
+    claude: { target: 75.1ms }
+    codex: { target: 69.6ms }
+  resume-ready: { target: 20.3ms }
+  resume-ttft: { target: 27.9ms }
+
+footprint:
+  cli-size:
+    "*": { target: 113.6MB }
+    nanocode: { baseline: 88502016B, target: 113.6MB }
+    nanocode-exec: { baseline: 88495488B, target: 113.6MB }
+  tui-rss: { target: 20360kB }
+  resume-rss: { target: 26.7MB }
+  exec-peak-rss:
+    "*": { target: 20620kB }
+    claude: { target: 19970kB }
+    codex: { target: 20620kB }
+
+interaction:
+  keypress-latency: { target: 346µs }
+  keypress-worst: { target: 625µs }
+  resize-redraw: { target: 743µs }
+  stream-frame-gap: { target: 45.7ms }
+  stream-longest-stall: { target: 84.6ms }
+  stream-frames: { target: 35.2 }
+
+cpu:
+  startup-instructions: { target: 350800 }
+  startup-cycles: { target: 652600 }
+  first-frame-instructions: { target: 1723000 }
+  first-frame-cycles: { target: 5517000 }
+  exec-turn-instructions:
+    "*": { target: 14900000 }
+    claude: { target: 11550000 }
+    codex: { target: 14900000 }
+  exec-turn-cycles:
+    "*": { target: 25220000 }
+    claude: { target: 23280000 }
+    codex: { target: 25220000 }
+  exec-cpu-time:
+    "*": { target: 19.9ms }
+    claude: { target: 19.9ms }
+    codex: { target: 19.9ms }
+  exec-page-faults:
+    "*": { target: 3489 }
+    claude: { target: 3302 }
+    codex: { target: 3489 }
+  exec-context-switches:
+    "*": { target: 197.4 }
+    claude: { target: 197.4 }
+    codex: { target: 196.3 }
+  first-frame-threads: { target: 5.25 }
+  idle-cpu: { target: 2270µs }
+  idle-wakeups: { target: 9.66 }
+  idle-threads: { target: 9.45 }
+
+requests:
+  request-bytes:
+    "*": { target: 45740B }
+    claude: { baseline: 37798B, target: 38.1kB }
+    codex: { baseline: 43916B }
+  request-section-bytes:
+    "*": { target: 45020B }
+    claude/messages: { baseline: 61B, target: 62B }
+    claude/system: { baseline: 5834B, target: 5951B }
+    claude/tools: { baseline: 31387B, target: 31560B }
+    codex/input: { baseline: 43215B }
+    codex/instructions: { baseline: 0B, target: 1B }
+    codex/tools: { baseline: 0B, target: 1B }
+  turn2-added-bytes:
+    "*": { target: 2363B }
+    claude: { baseline: 135B, target: 138B }
+    codex: { baseline: 286B }
+  cached-prefix:
+    "*": { target: 97.6 }
+    claude: { baseline: 99.6 }
+    codex: { baseline: 99.3, target: 93.1 }
+  requests-per-turn:
+    "*": { target: 1.02 }
+    claude: { baseline: 1 }
+    codex: { baseline: 1 }
+  session-bytes-per-turn:
+    "*": { target: 10740B }
+    claude: { target: 7408B }
+  session-bytes-first-turn:
+    "*": { target: 59580B }
+    claude: { target: 49520B }
+
+size:
+  section-size:
+    "*": { target: 41140kB }
+    ".bss": { baseline: 11404B, target: 10350B }
+    ".data": { baseline: 94912B, target: 70980B }
+    ".data.rel.ro": { baseline: 2599560B, target: 6742kB }
+    ".eh_frame": { baseline: 7938804B, target: 6674kB }
+    ".eh_frame_hdr": { baseline: 1232284B, target: 1048kB }
+    ".gcc_except_table": { baseline: 6528092B, target: 4915kB }
+    ".rodata": { baseline: 19071828B, target: 18010kB }
+    ".text": { baseline: 50444825B }
+  download-size:
+    "*": { target: 33080kB }
+    gzip: { baseline: 36573709B }
+    xz: { baseline: 25048596B, target: 22260kB }
+  crate-size:
+    "*": { target: 7712kB }
+    "[other]": { baseline: 1702160B }
+    alloc: { baseline: 5002609B, target: 4283kB }
+    core: { baseline: 9467488B }
+    djs_core: { baseline: 3211536B, target: 3194kB }
+    nanocode_backend_antigravity: { baseline: 948193B }
+    nanocode_backend_claude: { baseline: 2000193B, target: 1436kB }
+    nanocode_backend_codex: { baseline: 1352.9kB, target: 1070kB }
+    nanocode_cli: { baseline: 1237446B, target: 902.1kB }
+    nanocode_durability: { baseline: 876685B }
+    nanocode_sync: { baseline: 1767094B, target: 1370kB }
+    nanocode_sys: { baseline: 1486139B, target: 1276kB }
+    psh_engine: { baseline: 1472485B, target: 1502kB }
+    psh_utils: { baseline: 3015954B, target: 3077kB }
+    serde: { baseline: 927592B, target: 886.9kB }
+    serde_json: { baseline: 3272883B, target: 2743kB }
+  dependencies: { baseline: 122, target: 101 }
+  duplicate-dependencies: { baseline: 0, target: 1 }
+
+memory:
+  retained-ratio:
+    "*": { target: 1.05 }
+    claude/memo: { baseline: 0.61, target: 1.05 }
+    claude/paged: { baseline: 0.61, target: 1.05 }
+    claude/reload: { baseline: 0.61, target: 1.05 }
+    claude/replay: { baseline: 0.5, target: 1.05 }
+    codex/memo: { baseline: 1.15, target: 1.05 }
+    codex/paged: { baseline: 1.2, target: 1.05 }
+    codex/reload: { baseline: 1.15, target: 1.05 }
+    codex/replay: { baseline: 1.14, target: 1.05 }
+  transient-xbody:
+    "*": { target: 1 }
+    claude/memo: { baseline: 3.4, target: 1 }
+    claude/paged: { baseline: 3, target: 1 }
+    claude/reload: { baseline: 3.4, target: 1 }
+    claude/replay: { baseline: 6.1, target: 1 }
+    codex/memo: { baseline: 1.1, target: 1 }
+    codex/paged: { baseline: 1, target: 1 }
+    codex/reload: { baseline: 1.1, target: 1 }
+    codex/replay: { baseline: 1.1, target: 1 }
+  invariant:
+    claude/memo: { baseline: pass }
+    claude/paged: { baseline: pass }
+    claude/reload: { baseline: pass }
+    claude/replay: { baseline: pass }
+    codex/memo: { baseline: pass }
+    codex/paged: { baseline: pass }
+    codex/reload: { baseline: pass }
+    codex/replay: { baseline: pass }
+  retained:
+    "*": { target: 12090kB }
+    claude/memo: { baseline: 4299162B, target: 4385kB }
+    claude/paged: { baseline: 3879731B, target: 3957kB }
+    claude/reload: { baseline: 4299162B, target: 4385kB }
+    claude/replay: { baseline: 2516582B, target: 2567kB }
+    codex/memo: { baseline: 11744051B, target: 11980kB }
+    codex/paged: { baseline: 11848909B, target: 12090kB }
+    codex/reload: { baseline: 11744051B, target: 11980kB }
+    codex/replay: { baseline: 11639194B, target: 11870kB }
+  transient:
+    "*": { target: 11770kB }
+    claude/memo: { baseline: 2202010B, target: 2246kB }
+    claude/paged: { baseline: 1992294B, target: 2032kB }
+    claude/reload: { baseline: 2202010B, target: 2246kB }
+    claude/replay: { baseline: 4089446B, target: 4171kB }
+    codex/memo: { baseline: 11114906B, target: 11340kB }
+    codex/paged: { baseline: 10695475B, target: 10910kB }
+    codex/reload: { baseline: 11114906B, target: 11340kB }
+    codex/replay: { baseline: 11534336B, target: 11770kB }
+  bytes-per-message:
+    "*": { target: 705.8 }
+    claude/memo: { baseline: 0, target: 1 }
+    claude/paged: { baseline: 0, target: 1 }
+    claude/reload: { baseline: 0, target: 1 }
+    claude/replay: { baseline: 0, target: 1 }
+    codex/memo: { baseline: 615, target: 627.3 }
+    codex/paged: { baseline: 692, target: 705.8 }
+    codex/reload: { baseline: 615, target: 627.3 }
+    codex/replay: { baseline: 569, target: 580.4 }
+
+long-session:
+  long-retained-ratio:
+    "*": { target: 1.05 }
+    claude/memo: { baseline: 0.4, target: 1.05 }
+    codex/memo: { baseline: 1.12, target: 1.05 }
+  retained-per-turn:
+    "*": { target: 200.5kB }
+    claude/memo: { baseline: 71653B, target: 73090B }
+    codex/memo: { baseline: 196608B, target: 200.5kB }
+
+engines:
+  engine-instructions:
+    "*": { target: 1010000000 }
+    djs/int-loop: { target: 84780000 }
+    djs/json: { target: 294500000 }
+    djs/objects: { target: 1010000000 }
+    djs/strings: { target: 250600000 }
+    psh/awk: { target: 198500000 }
+    psh/jq: { target: 167700000 }
+    psh/sed: { target: 108600000 }
+    psh/sort: { target: 64920000 }
+
+build:
+  cold-check: { target: 49.4s }
+  edit-check:
+    "*": { target: 33.9s }
+    nanocode-cli: { target: 1940ms }
+    nanocode-code-mode: { target: 11.5s }
+    nanocode-sys: { target: 33.9s }
+  clippy-warnings: { baseline: 28, target: 1 }
+  unsafe-blocks: { baseline: 1842, target: 1879 }
+
+correctness:
+  assertion-density: { target: 2 }

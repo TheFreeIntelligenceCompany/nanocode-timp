@@ -1,0 +1,28 @@
+[package]
+autotests = false
+autobenches = false
+name = "nanocode-telemetry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "What a server host composes into its own telemetry: GenAI span names, held request traces, events as log lines, nanocode's counters by name"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+nanocode-observability = { path = "../observability", version = "1.0.0" }
+nanocode-sync.workspace = true
+serde_json.workspace = true
+nanocode-trace.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+test = false
+doctest = false
+bench = false

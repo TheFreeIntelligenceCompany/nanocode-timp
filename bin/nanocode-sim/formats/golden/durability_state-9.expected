@@ -1,0 +1,16 @@
+format 9 opens as 9
+revision 12
+reencoded identical
+receipt op-0 resident 0 excluded 0
+receipt op-1 resident 0 excluded 0
+receipt op-2 resident 0 excluded 0
+receipt op-3 resident 1 excluded 0
+steer steer-3 excluded 0
+operation op-3 order 10 {"retired_model_calls":0,"retired_steers":0,"input":"=\"input 3\"","status":"pending","steps":{},"steered":{"count":1,"levels":[["b3:3d67e051a073c7ad72c34a963534215aa263d0c8f1d11ae38562c7857b09340a"]],"withdrawn":[0]},"accepted_order":10}
+payload op-3 input 424e8a0bcddacce006ec1c2f5302a4dcbaf621f369aa5f77f71632b42d1040d1
+latest cfa8f2410f1e75502e29c4baf4919b4a67606b8e17ce122dff69abc21fff9c99
+receipt pages 3
+hydrated op-0 excluded 1
+hydrated op-1 excluded 1
+hydrated op-2 excluded 1
+hydrated op-3 excluded 1

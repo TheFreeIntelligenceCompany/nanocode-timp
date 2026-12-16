@@ -1,0 +1,85 @@
+gatelog 2
+session golden-gatelog-plain epoch 1 last 19 root 11
+gate 11 Compaction epoch 1 turn 6 compressed None
+gate 12 Effect epoch 1 turn 6 compressed None
+gate 13 Reply epoch 1 turn 6 compressed None
+gate 14 Effect epoch 1 turn 7 compressed None
+gate 15 Reply epoch 1 turn 7 compressed None
+gate 16 Reply epoch 1 turn 8 compressed None
+gate 17 Effect epoch 1 turn 9 compressed None
+gate 18 Reply epoch 1 turn 9 compressed None
+gate 19 Effect epoch 1 turn 10 compressed None
+entry 11.0 turn 6 template 142a4fc39b8ce4209bb15fed499d7e3abdbfd47f57b7237ddc060486744fef49
+entry 11.1 turn 6 summary inline 57 974da689229482ad120491afd9cfd9ecf922744ecc056083701cd5a3fd3703a6
+entry 11.2 turn 6 close Completed
+entry 11.3 turn 6 seen 4:27c92875bf39f60ed917dae3ee48d3f7 3:50441945746010bc928301024539c54e 5:a62a1950d260db1c868322cd5acd4763
+entry 12.0 turn 6 input Prompt eda7b62d2bd5494840cd08faf08be64d inline 23 89004c048b5d5bb078443ef32f31facae65b4be80e2bd30051ff3ba6b2f47af0
+entry 12.1 turn 6 tools golden_read golden_write
+entry 12.2 turn 6 output 0 [thinking 25 3c0575df3f9fd60524528a3b2858b39d604e5ac9a8c7e416592dc49a8a85ff93 64743143c946391bdfe36e1c3aafa895, text 23 6c46d95468f557813dd708767fa868c9061ed0f5ea0876bf87808462d3882b49, tool_use call-6 0 10 401c1a8cc75a6b9f734db35ca05c89ec3da083d03bcdcc107f47734187ceba70]
+entry 13.0 turn 6 result 0.2 Ok inline 2048 a55432e908edb02f641f31de0c86145a4ec5a2abebd27f7fc5cc7f846f3a56e7
+entry 13.1 turn 6 output 1 [text 21 1b6e746aa9c18084d8eab2ecef7b7bf20579a03ae81d6391cabb15c0855cb8d7]
+entry 13.2 turn 6 close Completed
+entry 14.0 turn 7 input Prompt def2ce091aab1245059815a69a8bc10a inline 23 7eaf91e647e5902c8cf1930dda5cd2e452569df0aa33cd7942271e403aaed2e5
+entry 14.1 turn 7 value Time 0000000000001b58
+entry 14.2 turn 7 output 0 [text 23 e0aafdd760471d8214b91df0b65cb6f8b3b8f57897b692ccf3b4e2418b3425f9, tool_use call-7 1 10 600a9eb2105ea404b9d523cf1c4a842ef59f6205c5f93c62f2e66de5920097dd]
+entry 15.0 turn 7 result 0.1 Ok chunks 24576 ceb8dd2ef1b69ccfed1a398073032293e824ab567bf967e468ad2a14447877da:20143 cb2afe105e7002f038679d004e3f3c2a889456c51599991891f437e6ef7ad368:4433
+entry 15.1 turn 7 output 1 [text 21 ac2499382d0eb5865d42c3dd91c8b109b304864886b5f63a1736208167203924]
+entry 15.2 turn 7 close Completed
+entry 16.0 turn 8 input Harness 99d9167bf0cc1890b6d33ce37e59010d chunks 24576 ceb8dd2ef1b69ccfed1a398073032293e824ab567bf967e468ad2a14447877da:20143 cb2afe105e7002f038679d004e3f3c2a889456c51599991891f437e6ef7ad368:4433
+entry 16.1 turn 8 output 0 [thinking 25 a6c570c1073c1602a59b42b073e40706891fdf668badf452b1af641a742c798f bdab1fb3c2f494e12d0c0228beebb8d5, text 23 6f819353461739c5ea3d5e4e0aac10528e218e9e179cf1ec2a76e321fa56e826]
+entry 16.2 turn 8 output 1 [text 21 e67f8efa6d20c090273ed95e56ad56c0903fd03e2a002133e5ad3b7d92e711ce]
+entry 16.3 turn 8 close Completed
+entry 17.0 turn 9 input Prompt e51ab06a63b56c8c7d97414d96133d0c inline 23 a8d9a7ade51382d988d1dd222ae8e4b2b3ecad1a0457c919cdc5e4ea7f5492ee
+entry 17.1 turn 9 output 0 [text 23 d93230d69cad116c8fc9b43b032e29cef151ae8e89dfe265269313cfb31b7ebf, tool_use call-9 1 10 08162c5627f289753240517592a5a482e4b460bb91511504d8574ff949abeb14]
+entry 18.0 turn 9 result 0.1 Ok same 13.0
+entry 18.1 turn 9 output 1 [text 21 5490452acb331de8e3d7f3414515b0eb5b06ad35f1b860878ecd95b51eca1f80]
+entry 18.2 turn 9 close Completed
+entry 19.0 turn 10 input AgentMessage e29aa13c2bddb8870d0884d93158919e inline 24 ddad8c8c1e9b7ef9806e9f09253e5ef6244984c1182500a39e015652d3bd9d5c
+entry 19.1 turn 10 value Time 0000000000002710
+entry 19.2 turn 10 output 0 [thinking 26 a32ce814a6d982dc92e2a00e05d9d5887154ddb094a2d60a71f47f4ea47a01bf 80e8c2b33d3eda3bf9e195c09be8a4c1, text 24 5d568538985944078cde64e50b4b513aea585845d984932dbbda28941bd07ed6, tool_use call-10 0 11 47c15c25f4ba4c64e0c4d3f93ca8690cd63b566795674eee15bae790ee3e860f]
+open [(19, 0, 2)] seen 8 template 142a4fc39b8ce4209bb15fed499d7e3abdbfd47f57b7237ddc060486744fef49
+chunk 15.0 ceb8dd2ef1b69ccfed1a398073032293e824ab567bf967e468ad2a14447877da stored 20143 ceb8dd2ef1b69ccfed1a398073032293e824ab567bf967e468ad2a14447877da
+chunk 15.1 cb2afe105e7002f038679d004e3f3c2a889456c51599991891f437e6ef7ad368 stored 4433 cb2afe105e7002f038679d004e3f3c2a889456c51599991891f437e6ef7ad368
+template_body 142a4fc39b8ce4209bb15fed499d7e3abdbfd47f57b7237ddc060486744fef49 23 142a4fc39b8ce4209bb15fed499d7e3abdbfd47f57b7237ddc060486744fef49
+session golden-gatelog-zstd epoch 1 last 19 root 11
+gate 11 Compaction epoch 1 turn 6 compressed None
+gate 12 Effect epoch 1 turn 6 compressed Some(0)
+gate 13 Reply epoch 1 turn 6 compressed Some(0)
+gate 14 Effect epoch 1 turn 7 compressed Some(0)
+gate 15 Reply epoch 1 turn 7 compressed Some(0)
+gate 16 Reply epoch 1 turn 8 compressed Some(0)
+gate 17 Effect epoch 1 turn 9 compressed None
+gate 18 Reply epoch 1 turn 9 compressed None
+gate 19 Effect epoch 1 turn 10 compressed Some(0)
+entry 11.0 turn 6 template 142a4fc39b8ce4209bb15fed499d7e3abdbfd47f57b7237ddc060486744fef49
+entry 11.1 turn 6 summary inline 57 974da689229482ad120491afd9cfd9ecf922744ecc056083701cd5a3fd3703a6
+entry 11.2 turn 6 close Completed
+entry 11.3 turn 6 seen 5:30f2a8e4edf11ab5fd7c39cd98a9f8e6 4:3cae270a64cdea4e056f35738e13b4c0 3:8c4c2169db6606165456c572f4f1e48b
+entry 12.0 turn 6 input Prompt 734e7f85d7230fe533a378e1896f3f81 inline 23 89004c048b5d5bb078443ef32f31facae65b4be80e2bd30051ff3ba6b2f47af0
+entry 12.1 turn 6 tools golden_read golden_write
+entry 12.2 turn 6 output 0 [thinking 25 3c0575df3f9fd60524528a3b2858b39d604e5ac9a8c7e416592dc49a8a85ff93 e9f40b7b86d70860677ef70cde917268, text 23 6c46d95468f557813dd708767fa868c9061ed0f5ea0876bf87808462d3882b49, tool_use call-6 0 10 401c1a8cc75a6b9f734db35ca05c89ec3da083d03bcdcc107f47734187ceba70]
+entry 13.0 turn 6 result 0.2 Ok inline 2048 a55432e908edb02f641f31de0c86145a4ec5a2abebd27f7fc5cc7f846f3a56e7
+entry 13.1 turn 6 output 1 [text 21 1b6e746aa9c18084d8eab2ecef7b7bf20579a03ae81d6391cabb15c0855cb8d7]
+entry 13.2 turn 6 close Completed
+entry 14.0 turn 7 input Prompt 7321ac3a7dd501f6a56054e13a068e1c inline 23 7eaf91e647e5902c8cf1930dda5cd2e452569df0aa33cd7942271e403aaed2e5
+entry 14.1 turn 7 value Time 0000000000001b58
+entry 14.2 turn 7 output 0 [text 23 e0aafdd760471d8214b91df0b65cb6f8b3b8f57897b692ccf3b4e2418b3425f9, tool_use call-7 1 10 600a9eb2105ea404b9d523cf1c4a842ef59f6205c5f93c62f2e66de5920097dd]
+entry 15.0 turn 7 result 0.1 Ok chunks 24576 ceb8dd2ef1b69ccfed1a398073032293e824ab567bf967e468ad2a14447877da:20143 cb2afe105e7002f038679d004e3f3c2a889456c51599991891f437e6ef7ad368:4433
+entry 15.1 turn 7 output 1 [text 21 ac2499382d0eb5865d42c3dd91c8b109b304864886b5f63a1736208167203924]
+entry 15.2 turn 7 close Completed
+entry 16.0 turn 8 input Harness 282b5a3655453127ae58f66b248eee31 chunks 24576 ceb8dd2ef1b69ccfed1a398073032293e824ab567bf967e468ad2a14447877da:20143 cb2afe105e7002f038679d004e3f3c2a889456c51599991891f437e6ef7ad368:4433
+entry 16.1 turn 8 output 0 [thinking 25 a6c570c1073c1602a59b42b073e40706891fdf668badf452b1af641a742c798f 372c0022c7aa445a43ada076ab31114c, text 23 6f819353461739c5ea3d5e4e0aac10528e218e9e179cf1ec2a76e321fa56e826]
+entry 16.2 turn 8 output 1 [text 21 e67f8efa6d20c090273ed95e56ad56c0903fd03e2a002133e5ad3b7d92e711ce]
+entry 16.3 turn 8 close Completed
+entry 17.0 turn 9 input Prompt 8818785008472c4b9cf9904bbfc47dfa inline 23 a8d9a7ade51382d988d1dd222ae8e4b2b3ecad1a0457c919cdc5e4ea7f5492ee
+entry 17.1 turn 9 output 0 [text 23 d93230d69cad116c8fc9b43b032e29cef151ae8e89dfe265269313cfb31b7ebf, tool_use call-9 1 10 08162c5627f289753240517592a5a482e4b460bb91511504d8574ff949abeb14]
+entry 18.0 turn 9 result 0.1 Ok same 13.0
+entry 18.1 turn 9 output 1 [text 21 5490452acb331de8e3d7f3414515b0eb5b06ad35f1b860878ecd95b51eca1f80]
+entry 18.2 turn 9 close Completed
+entry 19.0 turn 10 input AgentMessage 33c132c963e8b6fe91739502c914daa4 inline 24 ddad8c8c1e9b7ef9806e9f09253e5ef6244984c1182500a39e015652d3bd9d5c
+entry 19.1 turn 10 value Time 0000000000002710
+entry 19.2 turn 10 output 0 [thinking 26 a32ce814a6d982dc92e2a00e05d9d5887154ddb094a2d60a71f47f4ea47a01bf 4af82949bb52be79ca0f19b45e644968, text 24 5d568538985944078cde64e50b4b513aea585845d984932dbbda28941bd07ed6, tool_use call-10 0 11 47c15c25f4ba4c64e0c4d3f93ca8690cd63b566795674eee15bae790ee3e860f]
+open [(19, 0, 2)] seen 8 template 142a4fc39b8ce4209bb15fed499d7e3abdbfd47f57b7237ddc060486744fef49
+chunk 15.0 ceb8dd2ef1b69ccfed1a398073032293e824ab567bf967e468ad2a14447877da stored 10109 2f70b8e366ba4312c47688c01df331b26876fc86b016f44bb9631d30f60b50b6
+chunk 15.1 cb2afe105e7002f038679d004e3f3c2a889456c51599991891f437e6ef7ad368 stored 2299 e9f712857303049aded72ffad0855b2659e2c01a817f36a2afdcc35f85daff8f
+template_body 142a4fc39b8ce4209bb15fed499d7e3abdbfd47f57b7237ddc060486744fef49 23 142a4fc39b8ce4209bb15fed499d7e3abdbfd47f57b7237ddc060486744fef49

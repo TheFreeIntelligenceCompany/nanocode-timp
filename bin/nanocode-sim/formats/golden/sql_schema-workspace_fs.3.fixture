@@ -1,0 +1,35 @@
+sql_schema workspace_fs 3
+sqlite
+  CREATE TABLE IF NOT EXISTS nanocode_formats (component TEXT PRIMARY KEY, version INTEGER NOT NULL) WITHOUT ROWID
+  CREATE TABLE IF NOT EXISTS nanocode_workspace_heads (workspace TEXT PRIMARY KEY, version INTEGER NOT NULL, token TEXT NOT NULL)
+  CREATE TABLE IF NOT EXISTS nanocode_workspace_entries (workspace TEXT NOT NULL, path TEXT NOT NULL, kind TEXT NOT NULL, digest TEXT, size INTEGER NOT NULL, mode INTEGER NOT NULL, mtime INTEGER NOT NULL, target TEXT, PRIMARY KEY (workspace, path))
+  CREATE TABLE IF NOT EXISTS nanocode_workspace_blobs (digest TEXT PRIMARY KEY, data TEXT NOT NULL, refs INTEGER NOT NULL)
+  INSERT INTO nanocode_formats (component, version) VALUES (?1, CAST(?2 AS INTEGER)) ON CONFLICT (component) DO UPDATE SET version = excluded.version -- workspace_fs, 1
+  CREATE INDEX IF NOT EXISTS nanocode_workspace_blobs_dead ON nanocode_workspace_blobs (digest) WHERE refs <= 0
+  INSERT INTO nanocode_formats (component, version) VALUES (?1, CAST(?2 AS INTEGER)) ON CONFLICT (component) DO UPDATE SET version = excluded.version -- workspace_fs, 2
+  CREATE TABLE IF NOT EXISTS nanocode_workspace_refs (digest TEXT NOT NULL, workspace TEXT NOT NULL, PRIMARY KEY (digest, workspace)) WITHOUT ROWID
+  INSERT INTO nanocode_workspace_refs (digest, workspace) SELECT DISTINCT digest, workspace FROM nanocode_workspace_entries WHERE digest IS NOT NULL ON CONFLICT DO NOTHING
+  ALTER TABLE nanocode_workspace_blobs ADD COLUMN orphaned INTEGER
+  UPDATE nanocode_workspace_blobs SET orphaned = CAST((julianday('now') - 2440587.5) * 86400000.0 AS INTEGER) WHERE data NOT LIKE '@gone:%' AND NOT EXISTS (SELECT 1 FROM nanocode_workspace_refs WHERE nanocode_workspace_refs.digest = nanocode_workspace_blobs.digest)
+  DROP INDEX IF EXISTS nanocode_workspace_blobs_dead
+  ALTER TABLE nanocode_workspace_blobs DROP COLUMN refs
+  CREATE INDEX IF NOT EXISTS nanocode_workspace_blobs_gone ON nanocode_workspace_blobs (digest) WHERE data LIKE '@gone:%'
+  CREATE INDEX IF NOT EXISTS nanocode_workspace_blobs_orphaned ON nanocode_workspace_blobs (orphaned) WHERE orphaned IS NOT NULL
+  INSERT INTO nanocode_formats (component, version) VALUES (?1, CAST(?2 AS INTEGER)) ON CONFLICT (component) DO UPDATE SET version = excluded.version -- workspace_fs, 3
+postgres
+  CREATE TABLE IF NOT EXISTS nanocode_formats (component TEXT PRIMARY KEY, version BIGINT NOT NULL)
+  CREATE TABLE IF NOT EXISTS nanocode_workspace_heads (workspace TEXT PRIMARY KEY, version BIGINT NOT NULL, token TEXT NOT NULL)
+  CREATE TABLE IF NOT EXISTS nanocode_workspace_entries (workspace TEXT NOT NULL, path TEXT NOT NULL, kind TEXT NOT NULL, digest TEXT, size BIGINT NOT NULL, mode BIGINT NOT NULL, mtime BIGINT NOT NULL, target TEXT, PRIMARY KEY (workspace, path))
+  CREATE TABLE IF NOT EXISTS nanocode_workspace_blobs (digest TEXT PRIMARY KEY, data TEXT NOT NULL, refs BIGINT NOT NULL)
+  INSERT INTO nanocode_formats (component, version) VALUES ($1::text, CAST($2::text AS BIGINT)) ON CONFLICT (component) DO UPDATE SET version = excluded.version -- workspace_fs, 1
+  CREATE INDEX IF NOT EXISTS nanocode_workspace_blobs_dead ON nanocode_workspace_blobs (digest) WHERE refs <= 0
+  INSERT INTO nanocode_formats (component, version) VALUES ($1::text, CAST($2::text AS BIGINT)) ON CONFLICT (component) DO UPDATE SET version = excluded.version -- workspace_fs, 2
+  CREATE TABLE IF NOT EXISTS nanocode_workspace_refs (digest TEXT NOT NULL, workspace TEXT NOT NULL, PRIMARY KEY (digest, workspace))
+  INSERT INTO nanocode_workspace_refs (digest, workspace) SELECT DISTINCT digest, workspace FROM nanocode_workspace_entries WHERE digest IS NOT NULL ON CONFLICT DO NOTHING
+  ALTER TABLE nanocode_workspace_blobs ADD COLUMN IF NOT EXISTS orphaned BIGINT
+  UPDATE nanocode_workspace_blobs SET orphaned = CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000 AS BIGINT) WHERE orphaned IS NULL AND data NOT LIKE '@gone:%' AND NOT EXISTS (SELECT 1 FROM nanocode_workspace_refs WHERE nanocode_workspace_refs.digest = nanocode_workspace_blobs.digest)
+  DROP INDEX IF EXISTS nanocode_workspace_blobs_dead
+  ALTER TABLE nanocode_workspace_blobs DROP COLUMN IF EXISTS refs
+  CREATE INDEX IF NOT EXISTS nanocode_workspace_blobs_gone ON nanocode_workspace_blobs (digest) WHERE data LIKE '@gone:%'
+  CREATE INDEX IF NOT EXISTS nanocode_workspace_blobs_orphaned ON nanocode_workspace_blobs (orphaned) WHERE orphaned IS NOT NULL
+  INSERT INTO nanocode_formats (component, version) VALUES ($1::text, CAST($2::text AS BIGINT)) ON CONFLICT (component) DO UPDATE SET version = excluded.version -- workspace_fs, 3

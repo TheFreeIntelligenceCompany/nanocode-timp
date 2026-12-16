@@ -1,0 +1,29 @@
+[package]
+name = "nc-board"
+autotests = false
+autobenches = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license = "Apache-2.0"
+repository.workspace = true
+description = "A command line over a nanocode task board kept in a local directory or on Postgres"
+
+[[bin]]
+name = "nc-board"
+path = "src/main.rs"
+test = false
+bench = false
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+nanocode-board.workspace = true
+nanocode-durability-core.workspace = true
+nanocode-executor.workspace = true
+nanocode-sync.workspace = true
+nanocode-store-sql = { version = "1.0.0", path = "../../crates/integrations/store-sql" }
+nanocode-turnlog.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

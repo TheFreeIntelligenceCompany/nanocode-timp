@@ -1,0 +1,19 @@
+[package]
+name = "log-query-pg"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+nanocode-durability-core = { path = "../../crates/core/durability" }
+nanocode-executor = { path = "../../crates/core/executor" }
+nanocode-gatelog = { path = "../../crates/core/gatelog" }
+nanocode-log-query = { path = "../../crates/core/log-query" }
+nanocode-log-query-runtime = { path = "../../crates/runtime/log-query" }
+nanocode-store-sql = { path = "../../crates/integrations/store-sql" }
+nanocode-sync = { path = "../../crates/core/sync" }
+nanocode-tool-host = { path = "../../crates/runtime/tool-host" }
+serde_json.workspace = true
+
+[lints]
+workspace = true

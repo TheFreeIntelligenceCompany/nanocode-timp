@@ -1,0 +1,71 @@
+# Each format line reads '<family> <version> <state>' (a row format line has no family and ends with
+# its encoder digest). A format moves through three states, in order:
+#   unreleased                         no released build reads it
+#   read <tag>                         released build <tag> is the first that reads it
+#   read <tag> deployed <YYYY-MM-DD>   every downstream consumer in the downstream list
+#                                      (NANOCODE_DOWNSTREAM) runs a reader build in production,
+#                                      confirmed by its deployed version, and has run it 24 h clean
+#                                      under its own rollout rule; the date is when the last window ended
+# A writer and its reader ship in the same release, so a default may name a format in any state;
+# a consumer rolled back past that release cannot read what the default wrote. nanocode-sim
+# --formats-corpus rewrites this file and keeps each deployed date; add the date by hand once
+# scripts/check --downstream shows every consumer on a reader build.
+1 read build-db12e71 deployed 2026-11-28 55eb4ad39b79878963795bfad877a1804a5bad276be663613cddc1f17f882e49
+2 unreleased a08fc43386d88751b6d7d1dfd626b6ec2ad76a9c60e443b2f4882055c492d6f1
+paged_root read build-eebf5b4 a7eddb06f18ad2712eff959faa38c5035ae676c011e9829dbab28c5637e944c3
+paged_blobs read build-1510879 a7eddb06f18ad2712eff959faa38c5035ae676c011e9829dbab28c5637e944c3
+response_parts unreleased a7eddb06f18ad2712eff959faa38c5035ae676c011e9829dbab28c5637e944c3
+model_out_refs read build-646164e deployed 2026-12-02 a7eddb06f18ad2712eff959faa38c5035ae676c011e9829dbab28c5637e944c3
+index_runs read build-2296406 deployed 2026-12-02 a7eddb06f18ad2712eff959faa38c5035ae676c011e9829dbab28c5637e944c3
+blob_runs read build-4841d5d deployed 2026-12-04 a7eddb06f18ad2712eff959faa38c5035ae676c011e9829dbab28c5637e944c3
+durability_state 4 read build-de300ce
+durability_state 6 read build-de300ce
+durability_state 7 read build-de300ce
+durability_state 8 read build-de300ce
+durability_state 9 read build-a0221eb
+durability_state 10 read build-b9cf33f deployed 2026-11-28
+durability_state 11 read build-4de86a6 deployed 2026-12-02
+claude_state 1 read build-db12e71 deployed 2026-11-28
+claude_state 2 read build-eebf5b4
+claude_state 3 read build-432b8bf deployed 2026-12-02
+claude_fold_cold 2 read build-1d16897
+claude_fold_cold 3 unreleased
+gatelog 1 read build-8afb98b
+gatelog 2 read build-a648294
+gatelog_log 1 read build-8afb98b
+gatelog_shard 2 read build-8afb98b
+gatelog_snapshot 8 read build-1d16897 deployed 2026-12-06
+gatelog_delta 1 read build-79b2d1e deployed 2026-12-06
+gatelog_delta 2 unreleased
+gatelog_codex_turn 1 read build-79b2d1e deployed 2026-12-06
+gatelog_frame 1 unreleased
+gatelog_cells 1 read build-5716e5d
+gatelog_cells 2 read build-37c503f
+gatelog_cells 3 unreleased
+context_notice 1 unreleased
+run_config 1 unreleased
+gate_wakes 1 unreleased
+gate_holds 1 unreleased
+session_checkpoint nanocode-session-checkpoint/1 read build-de300ce deployed 2026-11-28
+antigravity_state antigravity.v1 read build-3274348 deployed 2026-11-28
+antigravity_state antigravity.v2 read build-db12e71 deployed 2026-11-28
+default row_format 1
+default paged_root unwritten
+default paged_blobs unwritten
+default response_parts unwritten
+default model_out_refs written
+default index_runs unwritten
+default blob_runs written
+default durability_state 11
+default claude_state 3
+default claude_fold_cold 3
+default gatelog_snapshot 8
+default gatelog_delta 2
+default gatelog_codex_turn 1
+default gatelog_frame 1
+default session_checkpoint nanocode-session-checkpoint/1
+default antigravity_state antigravity.v2
+default context_notice unwritten
+default run_config unwritten
+default gate_wakes unwritten
+default gate_holds unwritten

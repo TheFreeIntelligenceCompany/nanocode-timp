@@ -1,0 +1,86 @@
+{
+  "repository": "https://github.com/openai/codex",
+  "revision": "219674a394f68f29af6b2a10225c5bd176c9b74c",
+  "profile": {
+    "platform": "non-Windows schema profile, also used by WASM hosts",
+    "exec_permission_approvals_enabled": false,
+    "include_environment_id": false,
+    "can_request_original_image_detail": true,
+    "unified_image_budget": false
+  },
+  "sources": [
+    {
+      "path": "codex-rs/models-manager/models.json",
+      "sha256": "46a084eb29fd60c0c70794695f30cf0a427f02622e5c5888001bd010de64d8cb"
+    },
+    {
+      "path": "codex-rs/core/src/tools/handlers/shell_spec.rs",
+      "sha256": "b8892c08fa5aa78a8bfcc99c43fb35b9d33173d5ff79579f0593cbb97921df8e"
+    },
+    {
+      "path": "codex-rs/core/src/tools/handlers/apply_patch_spec.rs",
+      "sha256": "d024ebb925f64bcc34420d4db8376798c8e8bc4518e220bce47a7ebee44a345f"
+    },
+    {
+      "path": "codex-rs/core/src/tools/handlers/plan_spec.rs",
+      "sha256": "ecbd36a78158967384269e1fb50f19991fd8f76c8d880cae536b5da105e0b197"
+    },
+    {
+      "path": "codex-rs/core/src/tools/handlers/view_image_spec.rs",
+      "sha256": "cf14bc701410f00dfac31f071e23129f96e9e1adf9b1f8d5a3b559c3a8e9c0b0"
+    },
+    {
+      "path": "codex-rs/core/assets/tools/apply_patch.lark",
+      "sha256": "d6367f4826ed608c424b0a308f3d6163527df63c22513d089b91863552f8bfeb"
+    },
+    {
+      "path": "codex-rs/tools/src/responses_api.rs",
+      "sha256": "6a2dece5f2f091dff1560ad9831f845be065b57f95c080b84774ca17463b9a96"
+    },
+    {
+      "path": "codex-rs/tools/src/tool_spec.rs",
+      "sha256": "518db2b4cbdcf8876ac65061469995f3b1378bdcdc052f103953f20dcdb45eff"
+    },
+    {
+      "path": "codex-rs/tools/src/json_schema/types.rs",
+      "sha256": "c93f440f7723a7cad3d28ea0726e84d49d2662b29c36ab41567a5662e0525d2c"
+    }
+  ],
+  "local_artifacts": [
+    {
+      "path": "src/builtin_tools/standard.rs",
+      "sha256": "ee1176c8476f8a139f4d03442df294b2b361c0270e277aa2d9c7a8798a609977"
+    },
+    {
+      "path": "src/builtin_tools/apply_patch/apply_patch.lark",
+      "sha256": "d6367f4826ed608c424b0a308f3d6163527df63c22513d089b91863552f8bfeb"
+    },
+    {
+      "path": "client/src/openai/config.rs",
+      "sha256": "1d8696db9cb9d671c4ef2eba7820d1847143887c37effb4b7d20373eb56146b8"
+    },
+    {
+      "path": "src/model/input.rs",
+      "sha256": "af36086ebc07df51fc377f8499ae91afd55a4055956f9a7b7fac1d18024dc0d4"
+    },
+    {
+      "path": "src/model/run/mod.rs",
+      "sha256": "0c941246efbe12a4379a24909f81841f2f1665012e1e2e4f8bd192741c14a61b"
+    },
+    {
+      "path": "src/model/run/turn.rs",
+      "sha256": "8f23a68144d70e702c528ba129e1877fbbf4c663f8cd88ffe1e93c27f1bf1ad3"
+    },
+    {
+      "path": "src/model/run/lifecycle.rs",
+      "sha256": "136bc787b8fc2383840a37a57a0b73f00c71aae5bbf759b10f9223f9d4e305d9"
+    }
+  ],
+  "scope": "Reviewed StandardTool definitions only, before host routing or Code Mode exposure. Tool source and implementation hashes certify the reviewed artifacts; they are not an automatic Rust semantic equivalence proof. Input names, descriptions, schemas, strict=false and apply_patch grammar match the selected upstream profile. Output schemas remain host metadata and are skipped on the Responses wire, as upstream does. Host handlers, availability, Code Mode, remote routing, permission policy, output budgets and result rendering are SDK behavior.",
+  "extensions": {
+    "web.run": "Local function adapter to the search endpoint, not the upstream provider server tool type web_search.",
+    "image_gen.imagegen": "Local function adapter to image HTTP endpoints, not a claim of upstream provider server tool parity.",
+    "extensions/specs.json": "SDK attachment and agent extensions, with caller-controlled lifecycle contracts; not upstream Codex tool parity."
+  },
+  "prompt_assembly": "Pinned base instructions are passed unchanged into the immutable provider prefix unless explicitly overridden. Runtime identity and additional instructions are developer context, separate from provider base and project context. Public ModelConfig::system_prompt remains a composed compatibility view. Accepted checkpoint transcript content is retained; older transcripts can contain previous host instruction revisions. New follow-on turns inject the current host instructions even when project/environment context has no delta; compaction reinjects the combined permissions and host context."
+}

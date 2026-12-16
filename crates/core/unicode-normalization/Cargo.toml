@@ -1,0 +1,19 @@
+[package]
+name = "unicode-normalization"
+version = "0.1.25"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+repository.workspace = true
+description = "Unicode NFC, NFD, NFKC and NFKD normalization over Unicode Character Database tables"
+autotests = false
+autobenches = false
+
+[lints]
+workspace = true
+
+[lib]
+test = false
+doctest = false
+bench = false

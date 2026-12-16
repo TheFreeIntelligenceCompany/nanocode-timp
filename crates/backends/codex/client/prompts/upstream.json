@@ -1,0 +1,77 @@
+{
+  "repository": "https://github.com/openai/codex",
+  "revision": "219674a394f68f29af6b2a10225c5bd176c9b74c",
+  "source_url": "https://raw.githubusercontent.com/openai/codex/219674a394f68f29af6b2a10225c5bd176c9b74c/codex-rs/models-manager/models.json",
+  "source_sha256": "46a084eb29fd60c0c70794695f30cf0a427f02622e5c5888001bd010de64d8cb",
+  "extraction": "UTF-8 encoding of the decoded JSON string at json_pointer, with no trimming or added newline. A non-string value is extracted as json.dumps(value, ensure_ascii=False, indent=2) plus one newline.",
+  "prompts": [
+    {
+      "file": "astra.md",
+      "model_slug": "gpt-6-astra",
+      "json_pointer": "/models/3/model_messages/instructions_template",
+      "sha256": "4ddce5803b638f01342f657002289d1307634c677df840eeefdd4bc5b451276d",
+      "bytes": 21183
+    },
+    {
+      "file": "sol.md",
+      "model_slug": "gpt-6.1-sol",
+      "json_pointer": "/models/4/model_messages/instructions_template",
+      "sha256": "d12e6dbdfd4a4ddb26a1f6048b69a32b8b32f74e4add9791d1dff7f4cac0b032",
+      "bytes": 21534
+    },
+    {
+      "file": "luna.md",
+      "model_slug": "gpt-6-luna",
+      "json_pointer": "/models/7/model_messages/instructions_template",
+      "sha256": "e52174f354e3970ad8de5935fff8d04ddf2890a35659283d163befb56490198c",
+      "bytes": 17799
+    },
+    {
+      "file": "sol-6.2.md",
+      "model_slug": "gpt-6.2-sol",
+      "json_pointer": "/models/1/model_messages/instructions_template",
+      "sha256": "aa47d2dee261594c4944241b646088730d74d87afa4da8d2da0554540a5e7623",
+      "bytes": 25959,
+      "also": [
+        "gpt-6.2-astra"
+      ]
+    },
+    {
+      "file": "astra-6.3.md",
+      "model_slug": "gpt-6.3-astra",
+      "json_pointer": "/models/0/model_messages/instructions_template",
+      "sha256": "6e6fec53f844610a8e2283eb363f6796ac96ae04a6ac9cdbaab04edc1b968655",
+      "bytes": 18161
+    },
+    {
+      "file": "astra-6.3-persistent.md",
+      "model_slug": "gpt-6.3-astra",
+      "json_pointer": "/models/0/model_messages/persistent_instructions",
+      "sha256": "f13237bcc5af66c6bd936b34c06238ff5e984139a71b9fc16f19a104a93af829",
+      "bytes": 5480
+    },
+    {
+      "file": "astra-6.3-persistent-turn-budget.json",
+      "model_slug": "gpt-6.3-astra",
+      "json_pointer": "/models/0/model_messages/persistent_turn_budget",
+      "sha256": "ee9cc13bee4bba760d80e76af39705b9d8b777f2591e04b14803e295f95e4bec",
+      "bytes": 774
+    }
+  ],
+  "scope": "Exact base instruction strings only. Runtime additions, permissions, tool definitions, tool availability and prompt assembly are separate and are not certified by this file.",
+  "local_prompts": [
+    {
+      "file": "glm.md",
+      "status": "Project-authored adaptation for non-OpenAI models; no upstream Codex equivalence claimed."
+    }
+  ],
+  "unknown_model_prompt": {
+    "file": "codex-unknown-model.md",
+    "use": "Model::Custom (a model Codex does not know); upstream: codex-rs models-manager model_info_from_slug -> BASE_INSTRUCTIONS",
+    "source_url": "https://raw.githubusercontent.com/openai/codex/rust-v0.162.1/codex-rs/models-manager/prompt.md",
+    "same_at": "ac9db7d8b556c7c34a73793aed34b1f980a4fe39",
+    "sha256": "ac8ae107a0d72fe3476b430afb161ea4e67da2e446d778aefc44828160559807",
+    "bytes": 20903,
+    "extraction": "The file as published, unmodified."
+  }
+}

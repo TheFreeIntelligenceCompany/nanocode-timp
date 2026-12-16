@@ -1,0 +1,2420 @@
+use std::{collections::BTreeMap, path::PathBuf};
+
+use nanocode_agent_core::{HarnessFamily, Lineage, ModelSelection};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRecord {
+    pub session_id: String,
+
+    pub model: ModelSelection,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<PathBuf>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+
+    pub lineage: Lineage,
+
+    #[serde(default)]
+    pub created_at_ms: u64,
+
+    #[serde(default)]
+    pub updated_at_ms: u64,
+
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history_pruned: bool,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<BranchBoundary>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) start_checkpoint: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial: Option<InitialSettings>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inherited_transcript: Vec<nanocode_agent_core::input::PromptMessage>,
+
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub metadata: BTreeMap<String, serde_json::Value>,
+
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) has_events: bool,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) event_preview: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) inherited: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) importing: Option<Importing>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Importing {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) preview: Option<String>,
+
+    pub(crate) next: Option<BranchCursor>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InitialSettings {
+    pub thinking: nanocode_agent_core::Thinking,
+    pub service_tier: nanocode_agent_core::ServiceTier,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchBoundary {
+    pub source_session_id: String,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through_turn: Option<String>,
+}
+
+impl SessionRecord {
+    #[must_use]
+    pub fn root(
+        session_id: impl Into<String>,
+        model: ModelSelection,
+        workspace: Option<PathBuf>,
+    ) -> Self {
+        let session_id = session_id.into();
+        let now = nanocode_platform::unix_millis();
+        Self {
+            lineage: Lineage::root(session_id.clone()),
+            session_id,
+            model,
+            provider: None,
+            workspace,
+            title: None,
+            created_at_ms: now,
+            updated_at_ms: now,
+            history_pruned: false,
+            branch: None,
+            start_checkpoint: None,
+            initial: None,
+            inherited_transcript: Vec::new(),
+            metadata: BTreeMap::new(),
+            has_events: false,
+            event_preview: None,
+            inherited: None,
+            importing: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_inherited_transcript(
+        mut self,
+        transcript: Vec<nanocode_agent_core::input::PromptMessage>,
+    ) -> Self {
+        self.inherited_transcript = transcript;
+        self
+    }
+
+    #[must_use]
+    pub fn family(&self) -> HarnessFamily {
+        self.model.family()
+    }
+
+    #[must_use]
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_lineage(mut self, lineage: Lineage) -> Self {
+        self.lineage = lineage;
+        self
+    }
+
+    #[must_use]
+    pub fn derive(
+        &self,
+        session_id: impl Into<String>,
+        origin: nanocode_agent_core::Origin,
+    ) -> Self {
+        let session_id = session_id.into();
+        let now = nanocode_platform::unix_millis();
+        Self {
+            lineage: Lineage::child_of(&self.lineage, self.session_id.clone(), origin),
+            session_id,
+            model: self.model.clone(),
+            provider: self.provider.clone(),
+            workspace: self.workspace.clone(),
+            title: self.title.clone(),
+            created_at_ms: now,
+            updated_at_ms: now,
+            history_pruned: false,
+            branch: None,
+            start_checkpoint: None,
+            initial: None,
+            inherited_transcript: Vec::new(),
+            metadata: BTreeMap::new(),
+            has_events: false,
+            event_preview: None,
+            inherited: None,
+            importing: None,
+        }
+    }
+
+    pub(crate) fn touch(&mut self) {
+        let now = nanocode_platform::unix_millis();
+        if now > self.updated_at_ms {
+            self.updated_at_ms = now;
+        }
+    }
+
+    pub(crate) fn merged(&self, next: Self) -> Self {
+        if self.importing.is_some() {
+            return next;
+        }
+        let lineage = if next.lineage == Lineage::root(next.session_id.clone()) {
+            self.lineage.clone()
+        } else {
+            next.lineage
+        };
+        Self {
+            session_id: next.session_id,
+            model: next.model,
+            provider: next.provider.or_else(|| self.provider.clone()),
+            workspace: next.workspace.or_else(|| self.workspace.clone()),
+            title: next.title.or_else(|| self.title.clone()),
+            lineage,
+            created_at_ms: if self.created_at_ms == 0 {
+                next.created_at_ms
+            } else {
+                self.created_at_ms
+            },
+            updated_at_ms: self.updated_at_ms,
+            history_pruned: self.history_pruned || next.history_pruned,
+
+            branch: self.branch.clone().or(next.branch),
+            start_checkpoint: next
+                .start_checkpoint
+                .or_else(|| self.start_checkpoint.clone()),
+            initial: next.initial.or(self.initial),
+            inherited_transcript: if next.inherited_transcript.is_empty() {
+                self.inherited_transcript.clone()
+            } else {
+                next.inherited_transcript
+            },
+            metadata: if next.metadata.is_empty() {
+                self.metadata.clone()
+            } else {
+                next.metadata
+            },
+            has_events: self.has_events || next.has_events,
+            event_preview: self.event_preview.clone().or(next.event_preview),
+            inherited: next.inherited.or_else(|| self.inherited.clone()),
+            importing: None,
+        }
+    }
+
+    pub(crate) fn record_events(&mut self, events: &[nanocode_durability_core::StoreEvent]) {
+        if events.is_empty() {
+            return;
+        }
+        self.has_events = true;
+        if self.event_preview.is_none() {
+            self.event_preview = events
+                .iter()
+                .find_map(|event| event.text.as_deref().and_then(preview_text));
+        }
+    }
+}
+
+pub(crate) fn preview_text(text: &str) -> Option<String> {
+    nanocode_durability_core::preview_text(text)
+}
+
+pub use store::*;
+
+mod store {
+    mod listing;
+    mod loading;
+    mod opening;
+    mod pending;
+    mod transfer;
+
+    use std::{
+        collections::{BTreeMap, HashSet},
+        path::{Path, PathBuf},
+        sync::Arc,
+    };
+
+    use nanocode_agent_core::{
+        HarnessFamily, Lineage, ModelSelection, Origin,
+        input::{Prompt, PromptInput, UserInput},
+    };
+    use serde::Serialize;
+    use serde_json::Value;
+
+    use super::{BranchBoundary, SessionRecord};
+    use crate::{
+        AdmittedTurn, BriefFilter, CheckpointFormat, ContinuationAhead, DurableSession,
+        DurableState, EncodedPayload, Error, EventHits, EventPage, EventQuery, EventRange,
+        KnownSummary, ListedState, ListedSummary, OperationState, OperationStatus, OwnerId,
+        PayloadReader, Result, SessionWrite, StateCommit, StateCursor, StateQuery, StateReader,
+        StateStore, StateSummary, StoreError, SummaryFilter, SummaryUpdate, Transition,
+        format::Formats,
+        session::reduce_peeked,
+        shared_store::{SharedReader, SharedStore, WeakSharedStore},
+    };
+
+    pub use nanocode_agent_core::session::TranscriptItem;
+    pub use pending::{CancelTo, CancelledPending};
+    pub use transfer::{BranchCursor, BranchExport, BranchExportMode, BranchImport, BranchPage};
+
+    pub const LIST_LIMIT: usize = 1000;
+
+    enum Candidate {
+        Listed(StateSummary),
+        Read(SessionSummary),
+    }
+
+    impl Candidate {
+        const fn updated_at_ms(&self) -> u64 {
+            match self {
+                Self::Listed(summary) => summary.updated_at_ms,
+                Self::Read(session) => session.record.updated_at_ms,
+            }
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    pub struct SessionSummary {
+        pub record: SessionRecord,
+
+        pub preview: Option<String>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+    pub struct SessionBrief {
+        pub preview: Option<String>,
+
+        pub session_id: String,
+
+        pub updated_at_ms: u64,
+
+        pub workspace: Option<PathBuf>,
+    }
+
+    impl From<SessionSummary> for SessionBrief {
+        fn from(session: SessionSummary) -> Self {
+            Self {
+                preview: session.preview,
+                session_id: session.record.session_id,
+                updated_at_ms: session.record.updated_at_ms,
+                workspace: session.record.workspace,
+            }
+        }
+    }
+
+    #[derive(Clone, Debug, Default)]
+    pub struct SessionQuery {
+        pub workspace: Option<PathBuf>,
+        pub model: Option<ModelSelection>,
+        pub family: Option<HarnessFamily>,
+        pub origin: Option<Origin>,
+        pub parent_session_id: Option<String>,
+        pub text: Vec<String>,
+        pub after: Option<StateCursor>,
+        pub limit: usize,
+    }
+
+    #[derive(Clone, Debug)]
+    pub struct SessionPage {
+        pub sessions: Vec<SessionSummary>,
+        pub next: Option<StateCursor>,
+    }
+
+    #[derive(Clone)]
+    pub struct SessionReader {
+        reader: SharedReader,
+    }
+
+    impl SessionReader {
+        pub fn new<R: StateReader + 'static>(reader: R) -> Result<Self> {
+            Ok(Self {
+                reader: SharedReader::new(reader)?,
+            })
+        }
+
+        pub async fn query(&self, query: &SessionQuery) -> Result<SessionPage> {
+            let scope = query
+                .workspace
+                .as_ref()
+                .map(|workspace| {
+                    workspace.to_str().map(str::to_owned).ok_or_else(|| {
+                        Error::InvalidState(format!(
+                            "session query workspace {} is not UTF-8",
+                            workspace.display()
+                        ))
+                    })
+                })
+                .transpose()?;
+            let attributes = [
+                ("model", query.model.as_ref().map(ToString::to_string)),
+                ("family", query.family.as_ref().map(ToString::to_string)),
+                ("origin", query.origin.map(origin_name).transpose()?),
+            ]
+            .into_iter()
+            .filter_map(|(key, value)| Some((key.to_owned(), value?)))
+            .collect();
+            let page = self
+                .reader
+                .clone()
+                .query_states(&StateQuery {
+                    scope,
+                    parent: query.parent_session_id.clone(),
+                    attributes,
+                    text: query.text.clone(),
+                    after: query.after.clone(),
+                    limit: query.limit,
+                })
+                .await?;
+            let sessions = page
+                .states
+                .into_iter()
+                .map(|state| {
+                    let record: SessionRecord = serde_json::from_str(&state.summary.value)?;
+                    if record.session_id != state.state_id {
+                        return Err(Error::InvalidState(format!(
+                            "indexed state {} summarizes session {}",
+                            state.state_id, record.session_id
+                        )));
+                    }
+                    Ok(SessionSummary {
+                        record,
+                        preview: state.summary.preview,
+                    })
+                })
+                .collect::<Result<_>>()?;
+            Ok(SessionPage {
+                sessions,
+                next: page.next,
+            })
+        }
+
+        pub async fn events(&self, session_id: &str, range: &EventRange) -> Result<EventPage> {
+            Ok(self.reader.clone().read_events(session_id, range).await?)
+        }
+
+        pub async fn search_events(&self, query: &EventQuery) -> Result<EventHits> {
+            Ok(self.reader.clone().query_events(query).await?)
+        }
+
+        pub async fn read_records(
+            &self,
+            session_id: &str,
+            keys: &[String],
+        ) -> Result<Vec<Option<String>>> {
+            Ok(self.reader.clone().read_records(session_id, keys).await?)
+        }
+
+        pub async fn state(&self, session_id: &str) -> Result<Option<DurableState>> {
+            let mut reader = self.reader.clone();
+            let stored = reader.read_state(session_id).await?;
+            if stored.payload.is_none() {
+                return Ok(None);
+            }
+            let mut state = reduce_peeked(stored)?;
+            state.hydrate_read(&mut reader, session_id).await?;
+            Ok(Some(state))
+        }
+
+        pub async fn resolve(
+            &self,
+            session_id: &str,
+            payload: &EncodedPayload,
+        ) -> Result<EncodedPayload> {
+            payload.read(&mut self.reader.clone(), session_id).await
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum TurnStatus {
+        Pending,
+
+        Completed,
+
+        Failed,
+
+        Cancelled,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Serialize)]
+    pub struct StoredTurn {
+        pub id: String,
+
+        pub preview: Option<String>,
+
+        pub status: TurnStatus,
+
+        pub input: Value,
+    }
+
+    #[derive(Debug)]
+    pub enum Unfinished {
+        Seeded {
+            turn: String,
+            settled: Vec<crate::SeedFact>,
+            facts: Vec<crate::SeedFact>,
+        },
+        Unsupported,
+    }
+
+    fn prompt_input(input: &Value) -> Option<&Value> {
+        let input = match input.get("prompt") {
+            Some(prompt) if input.get("kind").and_then(Value::as_str) == Some("prompt") => prompt,
+            _ => input,
+        };
+        serde_json::from_value::<Prompt>(input.clone())
+            .is_ok()
+            .then_some(input)
+    }
+
+    #[derive(Clone, Debug)]
+    pub struct Resumable {
+        pub record: SessionRecord,
+
+        pub pending: Vec<StoredTurn>,
+
+        pub checkpointed: bool,
+    }
+
+    type HydratedCheckpoint = (
+        crate::Checkpoint,
+        EncodedPayload,
+        HashSet<String>,
+        Option<crate::Hydrated>,
+    );
+
+    type RecordAndBase = (SessionRecord, Option<String>);
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Advance {
+        pub whole: bool,
+        pub kept: bool,
+        pub reused: usize,
+        pub decoded: usize,
+    }
+
+    type RevisedSummary = (u64, Option<SessionSummary>);
+
+    #[derive(Clone, Debug)]
+    pub struct StoredSession {
+        pub summary: SessionSummary,
+
+        transcript: Transcript,
+
+        pub turns: Vec<StoredTurn>,
+
+        pub in_progress: Option<String>,
+
+        pub checkpoint: Option<crate::Checkpoint>,
+
+        formats: Formats,
+
+        loaded: Loaded,
+    }
+
+    /// A stored session's transcript: read when loaded, or read from its
+    /// checkpoint on demand, so loading one doesn't copy the conversation.
+    #[derive(Clone, Debug)]
+    enum Transcript {
+        Read(Vec<TranscriptItem>),
+        Checkpoint {
+            family: HarnessFamily,
+            steers: Vec<usize>,
+        },
+    }
+
+    #[derive(Clone, Debug)]
+    struct Loaded {
+        store: WeakSharedStore,
+        state_id: String,
+        checkpoint_key: Option<String>,
+        checkpoint_payload: Option<(EncodedPayload, Arc<HashSet<String>>)>,
+        hydrated: Option<crate::Hydrated>,
+        record_inferred: bool,
+    }
+
+    pub struct ResumableSession {
+        pub checkpoint: Option<crate::Checkpoint>,
+
+        pub pending: Vec<StoredTurn>,
+
+        pub record: SessionRecord,
+
+        formats: Formats,
+
+        loaded: Loaded,
+    }
+
+    impl ResumableSession {
+        pub fn checkpoint_thinking(&self) -> Result<Option<nanocode_agent_core::Thinking>> {
+            checkpoint_thinking(&self.formats, &self.record, self.checkpoint.as_ref())
+        }
+    }
+
+    fn checkpoint_thinking(
+        formats: &Formats,
+        record: &SessionRecord,
+        checkpoint: Option<&crate::Checkpoint>,
+    ) -> Result<Option<nanocode_agent_core::Thinking>> {
+        let Some(checkpoint) = checkpoint else {
+            return Ok(None);
+        };
+        match checkpoint {
+            crate::Checkpoint::Value(value) if is_portable(value) => {
+                Ok(Some(session_checkpoint(formats, record, value)?.thinking()))
+            }
+            crate::Checkpoint::Value(value) => formats
+                .family(record.family())?
+                .thinking(record, value)
+                .map(Some),
+            crate::Checkpoint::Typed { head, hydrated } => {
+                let format = formats.family(record.family())?;
+                match format.thinking_typed(record, head, hydrated) {
+                    Some(thinking) => thinking.map(Some),
+                    None => format.thinking(record, &*checkpoint.value()?).map(Some),
+                }
+            }
+        }
+    }
+
+    fn checkpoint_service_tier(
+        formats: &Formats,
+        record: &SessionRecord,
+        checkpoint: Option<&crate::Checkpoint>,
+    ) -> Result<Option<nanocode_agent_core::ServiceTier>> {
+        let Some(checkpoint) = checkpoint else {
+            return Ok(None);
+        };
+        match checkpoint {
+            crate::Checkpoint::Value(value) if is_portable(value) => {
+                match value.get("service_tier") {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(tier) => serde_json::from_value(tier.clone())
+                        .map(Some)
+                        .map_err(Error::InvalidPayload),
+                }
+            }
+            crate::Checkpoint::Value(value) => formats.family(record.family())?.service_tier(value),
+            crate::Checkpoint::Typed { head, hydrated } => {
+                let format = formats.family(record.family())?;
+                match format.service_tier_typed(head, hydrated) {
+                    Some(tier) => tier,
+                    None => format.service_tier(&*checkpoint.value()?),
+                }
+            }
+        }
+    }
+
+    impl StoredSession {
+        /// The session's transcript, read from its checkpoint when it was
+        /// not read at load.
+        pub fn transcript(&self) -> Result<Vec<TranscriptItem>> {
+            match &self.transcript {
+                Transcript::Read(items) => Ok(items.clone()),
+                Transcript::Checkpoint { family, steers } => {
+                    self.checkpoint_transcript(family, steers)
+                }
+            }
+        }
+
+        pub fn clear_transcript(&mut self) {
+            self.transcript = Transcript::Read(Vec::new());
+        }
+
+        pub fn take_transcript(&mut self) -> Result<Vec<TranscriptItem>> {
+            match std::mem::replace(&mut self.transcript, Transcript::Read(Vec::new())) {
+                Transcript::Read(items) => Ok(items),
+                Transcript::Checkpoint { family, steers } => {
+                    self.checkpoint_transcript(&family, &steers)
+                }
+            }
+        }
+
+        pub fn into_transcript(self) -> Result<Vec<TranscriptItem>> {
+            match self.transcript {
+                Transcript::Read(items) => Ok(items),
+                Transcript::Checkpoint {
+                    ref family,
+                    ref steers,
+                } => self.checkpoint_transcript(family, steers),
+            }
+        }
+
+        fn checkpoint_transcript(
+            &self,
+            family: &HarnessFamily,
+            steers: &[usize],
+        ) -> Result<Vec<TranscriptItem>> {
+            let Some(checkpoint) = &self.checkpoint else {
+                return Ok(Vec::new());
+            };
+            let admitted = self
+                .turns
+                .iter()
+                .zip(steers.iter().copied().chain(std::iter::repeat(0)))
+                .map(|(turn, steers)| AdmittedTurn {
+                    input: &turn.input,
+                    steers,
+                })
+                .collect::<Vec<_>>();
+            checkpoint_transcript(&self.formats, checkpoint, family.clone(), &admitted)
+        }
+
+        pub fn checkpoint_thinking(&self) -> Result<Option<nanocode_agent_core::Thinking>> {
+            checkpoint_thinking(
+                &self.formats,
+                &self.summary.record,
+                self.checkpoint.as_ref(),
+            )
+        }
+
+        pub fn checkpoint_service_tier(&self) -> Result<Option<nanocode_agent_core::ServiceTier>> {
+            checkpoint_service_tier(
+                &self.formats,
+                &self.summary.record,
+                self.checkpoint.as_ref(),
+            )
+        }
+
+        pub fn session_checkpoint(&self) -> Result<Option<nanocode_agent_core::SessionCheckpoint>> {
+            let Some(checkpoint) = &self.checkpoint else {
+                return Ok(None);
+            };
+            session_checkpoint(&self.formats, &self.summary.record, &*checkpoint.value()?).map(Some)
+        }
+
+        pub fn seed_facts(
+            &self,
+            turn: &str,
+            prompted: &[crate::SeedFact],
+        ) -> Result<Option<Vec<crate::SeedFact>>> {
+            let Some(checkpoint) = &self.checkpoint else {
+                return Ok(Some(Vec::new()));
+            };
+            let value = checkpoint.value()?;
+            let payload = if is_portable(&value) {
+                &value["payload"]
+            } else {
+                &*value
+            };
+            self.formats
+                .family(self.summary.record.family())?
+                .seed_facts(turn, payload, prompted)
+        }
+
+        pub fn listed_summary(&self) -> Result<StateSummary> {
+            described(&self.summary.record, self.summary.preview.clone())
+        }
+    }
+
+    fn value_transcript(
+        formats: &Formats,
+        checkpoint: &Value,
+        family: HarnessFamily,
+        turns: &[AdmittedTurn<'_>],
+    ) -> Result<Vec<TranscriptItem>> {
+        let checkpoint = if is_portable(checkpoint) {
+            &checkpoint["payload"]
+        } else {
+            checkpoint
+        };
+        Ok(formats.family(family)?.transcript(checkpoint, turns))
+    }
+
+    fn checkpoint_transcript(
+        formats: &Formats,
+        checkpoint: &crate::Checkpoint,
+        family: HarnessFamily,
+        turns: &[AdmittedTurn<'_>],
+    ) -> Result<Vec<TranscriptItem>> {
+        if let Some(hydrated) = checkpoint.hydrated()
+            && let Some(transcript) = formats
+                .family(family.clone())?
+                .transcript_typed(hydrated, turns)
+        {
+            return Ok(transcript);
+        }
+        value_transcript(formats, &*checkpoint.value()?, family, turns)
+    }
+
+    fn session_checkpoint(
+        formats: &Formats,
+        record: &SessionRecord,
+        checkpoint: &Value,
+    ) -> Result<nanocode_agent_core::SessionCheckpoint> {
+        if is_portable(checkpoint) {
+            let portable = portable_checkpoint(checkpoint)?;
+            portable
+                .require_family(record.family())
+                .map_err(|error| Error::InvalidState(error.to_string()))?;
+
+            let rebound = nanocode_agent_core::SessionCheckpoint::native(
+                record.session_id.clone(),
+                portable.model(),
+                portable.thinking(),
+                record.lineage.clone(),
+                portable.conversation_id(),
+                portable.turn_id().map(str::to_owned),
+                portable.has_conversation(),
+                portable.payload().clone(),
+            )
+            .with_service_tier(portable.service_tier());
+            rebound
+                .validate()
+                .map_err(|error| Error::InvalidState(error.to_string()))?;
+            return Ok(rebound);
+        }
+        formats
+            .family(record.family())?
+            .session_checkpoint(record, checkpoint.clone())
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum BranchPoint {
+        Latest,
+
+        Through(String),
+
+        Before(String),
+    }
+
+    #[derive(Clone)]
+    pub struct SessionStore {
+        reader: Option<SessionReader>,
+        store: SharedStore,
+        formats: Formats,
+    }
+
+    pub trait IntoSessionStore {
+        fn into_session_store(self) -> Result<SessionStore>;
+    }
+
+    impl IntoSessionStore for SessionStore {
+        fn into_session_store(self) -> Result<SessionStore> {
+            Ok(self)
+        }
+    }
+
+    impl<S: StateStore + 'static> IntoSessionStore for S {
+        fn into_session_store(self) -> Result<SessionStore> {
+            SessionStore::new(self)
+        }
+    }
+
+    impl SessionStore {
+        #[must_use]
+        pub fn same_store(&self, other: &Self) -> bool {
+            self.store.same_store(&other.store)
+        }
+
+        #[must_use]
+        pub fn facts_only(&self) -> bool {
+            StateStore::facts_only(&self.store)
+        }
+
+        #[must_use]
+        pub fn shared_store(&self) -> SharedStore {
+            self.store.clone()
+        }
+
+        pub fn new<S: StateStore + 'static>(store: S) -> Result<Self> {
+            Ok(Self {
+                reader: None,
+                store: SharedStore::new(store)?,
+                formats: Formats::default(),
+            })
+        }
+
+        pub fn register_format(&self, format: Arc<dyn CheckpointFormat>) -> Result<()> {
+            self.formats.register(format)
+        }
+
+        #[must_use]
+        pub fn held_bytes(&self) -> usize {
+            self.store.held_bytes()
+        }
+
+        pub async fn flush(&self) -> Result<()> {
+            self.store.clone().flush().await?;
+            Ok(())
+        }
+
+        pub fn with_reader<R: StateReader + 'static>(mut self, reader: R) -> Result<Self> {
+            self.reader = Some(SessionReader::new(reader)?);
+            Ok(self)
+        }
+
+        #[must_use]
+        pub const fn with_terminal_receipt_limit(mut self, limit: usize) -> Self {
+            self.store.terminal_receipt_limit = Some(limit);
+            self
+        }
+
+        #[must_use]
+        pub fn with_memory_budget(mut self, budget: nanocode_sync::Budget) -> Self {
+            if let Some(memo) = &self.store.payload_memo {
+                let memo: std::sync::Arc<dyn nanocode_sync::Evict> = memo.clone();
+                budget.evicts(&memo);
+            }
+            self.store.set_memory_budget(budget);
+            self
+        }
+
+        #[must_use]
+        pub fn memory_budget(&self) -> nanocode_sync::Budget {
+            self.store.memory_budget.clone()
+        }
+
+        #[must_use]
+        pub fn with_payload_memo(mut self) -> Self {
+            let memo = std::sync::Arc::new(crate::payload_memo::PayloadMemo::new());
+            let evict: std::sync::Arc<dyn nanocode_sync::Evict> = memo.clone();
+            self.store.memory_budget.evicts(&evict);
+            self.store.payload_memo = Some(memo);
+            self
+        }
+
+        #[must_use]
+        pub fn sharing_payloads(mut self, other: &Self) -> Self {
+            self.store
+                .payload_memo
+                .clone_from(&other.store.payload_memo);
+            self
+        }
+
+        #[must_use]
+        pub fn sharing_children(mut self, other: &Self) -> Self {
+            self.store
+                .kept_checkpoints
+                .clone_from(&other.store.kept_checkpoints);
+            self
+        }
+
+        #[must_use]
+        pub fn with_child_preload(mut self) -> Self {
+            self.store.kept_checkpoints = Some(std::sync::Arc::new(
+                crate::kept_checkpoints::KeptCheckpoints::new(),
+            ));
+            self
+        }
+
+        #[must_use]
+        pub fn peeked_journal(
+            &self,
+            root_session_id: &str,
+        ) -> nanocode_agent_core::backend::ChildJournal {
+            crate::child_journal::peeked_journal(self.store.clone(), root_session_id)
+        }
+
+        pub fn forget_children(&self) {
+            if let Some(kept) = &self.store.kept_checkpoints {
+                kept.forget();
+            }
+        }
+
+        #[must_use]
+        pub fn kept_children(&self) -> usize {
+            self.store
+                .kept_checkpoints
+                .as_deref()
+                .map_or(0, crate::kept_checkpoints::KeptCheckpoints::len)
+        }
+
+        #[must_use]
+        pub fn child_reuse(&self) -> crate::ChildReuse {
+            self.store
+                .kept_checkpoints
+                .as_deref()
+                .map(crate::kept_checkpoints::KeptCheckpoints::reuse)
+                .unwrap_or_default()
+        }
+
+        pub async fn preload_child(&self, id: &str) -> Result<crate::ChildPreload> {
+            let Some(kept) = self.store.kept_checkpoints.clone() else {
+                return Ok(crate::ChildPreload::default());
+            };
+            let Some(state) = self.peek_head(id).await? else {
+                return Ok(crate::ChildPreload::default());
+            };
+            let Some(key) = state
+                .latest_checkpoint()
+                .map(|payload| payload.key().to_owned())
+            else {
+                return Ok(crate::ChildPreload::default());
+            };
+            if kept.key(id).as_deref() == Some(key.as_str()) {
+                return Ok(crate::ChildPreload {
+                    kept: true,
+                    unchanged: true,
+                    ..crate::ChildPreload::default()
+                });
+            }
+            let previous = kept
+                .take(id)
+                .map(crate::kept_checkpoints::KeptCheckpoint::into_previous);
+            let Some(((checkpoint, payload, records, hydrated), advance)) =
+                self.advanced_checkpoint(id, &state, previous).await?
+            else {
+                return Ok(crate::ChildPreload::default());
+            };
+            let bytes = crate::kept_checkpoints::checkpoint_bytes(&checkpoint);
+            let kept = kept.keep(
+                id,
+                crate::kept_checkpoints::KeptCheckpoint {
+                    key,
+                    checkpoint,
+                    payload,
+                    records,
+                    hydrated,
+                },
+            );
+            Ok(crate::ChildPreload {
+                kept,
+                unchanged: false,
+                whole: advance.whole,
+                reused: advance.reused,
+                decoded: advance.decoded,
+                bytes,
+            })
+        }
+
+        pub fn forget_payloads(&self) {
+            if let Some(memo) = &self.store.payload_memo {
+                memo.forget();
+            }
+        }
+
+        #[must_use]
+        pub fn kept_payloads(&self) -> usize {
+            self.store
+                .payload_memo
+                .as_deref()
+                .map_or(0, crate::payload_memo::PayloadMemo::len)
+        }
+
+        #[must_use]
+        pub const fn terminal_receipt_limit(&self) -> Option<usize> {
+            self.store.terminal_receipt_limit
+        }
+
+        #[must_use]
+        pub const fn with_logged_prompts(mut self) -> Self {
+            self.store.logged_prompts = true;
+            self
+        }
+
+        #[must_use]
+        pub const fn logged_prompts(&self) -> bool {
+            self.store.logged_prompts
+        }
+
+        #[must_use]
+        pub const fn with_deferred_start(mut self) -> Self {
+            self.store.deferred_start = true;
+            self
+        }
+
+        #[must_use]
+        pub fn reader(&self) -> Option<SessionReader> {
+            self.reader.clone()
+        }
+
+        pub async fn list(&self) -> Result<Vec<SessionSummary>> {
+            listing::list(self).await
+        }
+
+        pub async fn list_page(
+            &self,
+            workspace: Option<&Path>,
+            limit: usize,
+            keep: impl Fn(&SessionRecord) -> bool,
+        ) -> Result<Vec<SessionSummary>> {
+            let wanted = |record: &SessionRecord| {
+                workspace.is_none_or(|workspace| record.workspace.as_deref() == Some(workspace))
+                    && keep(record)
+            };
+            let Some(listed) = self.store.clone().list_summaries(usize::MAX).await? else {
+                let mut sessions: Vec<_> = listing::summaries(self)
+                    .await?
+                    .into_iter()
+                    .filter(|session| wanted(&session.record))
+                    .collect();
+                sessions.sort_by_key(|session| std::cmp::Reverse(session.record.updated_at_ms));
+                sessions.truncate(limit);
+                return Ok(sessions);
+            };
+            self.summaries_page(listed, workspace, limit, wanted).await
+        }
+
+        pub async fn newest_page(
+            &self,
+            workspace: &Path,
+            limit: usize,
+            keep: impl Fn(&SessionRecord) -> bool + Send + Sync + 'static,
+        ) -> Result<Vec<SessionSummary>> {
+            let keep = Arc::new(keep);
+            let Some(scope) = workspace.to_str() else {
+                return self
+                    .list_page(Some(workspace), limit, |record| keep(record))
+                    .await;
+            };
+            let filter: SummaryFilter = {
+                let workspace = workspace.to_path_buf();
+                let keep = Arc::clone(&keep);
+                Arc::new(move |state_id: &str, summary: &StateSummary| {
+                    !is_auxiliary_state(state_id)
+                        && serde_json::from_str::<SessionRecord>(&summary.value).map_or(
+                            true,
+                            |record| {
+                                record.workspace.as_deref() == Some(workspace.as_path())
+                                    && keep(&record)
+                            },
+                        )
+                })
+            };
+            let Some(listed) = self
+                .store
+                .clone()
+                .newest_summaries(scope.to_owned(), limit, filter)
+                .await?
+            else {
+                return self
+                    .list_page(Some(workspace), limit, |record| keep(record))
+                    .await;
+            };
+            let wanted = |record: &SessionRecord| {
+                record.workspace.as_deref() == Some(workspace) && keep(record)
+            };
+            self.summaries_page(listed, Some(workspace), limit, wanted)
+                .await
+        }
+
+        pub async fn brief_page(
+            &self,
+            workspace: Option<&Path>,
+            limit: usize,
+            origins: impl Fn(Origin) -> bool + Send + Sync + 'static,
+        ) -> Result<Vec<SessionBrief>> {
+            let scope = workspace.map(Path::to_str);
+            if origins(Origin::Root) && scope.is_none_or(|scope| scope.is_some()) {
+                let filter: BriefFilter = Arc::new(|state_id: &str| !is_auxiliary_state(state_id));
+                let scope = scope.flatten().map(str::to_owned);
+                if let Some(listed) = self.store.clone().list_briefs(scope, limit, filter).await? {
+                    return Ok(listed
+                        .into_iter()
+                        .map(|state| SessionBrief {
+                            preview: state.preview,
+                            session_id: state.state_id,
+                            updated_at_ms: state.updated_at_ms,
+                            workspace: state.scope.map(PathBuf::from),
+                        })
+                        .collect());
+                }
+            }
+            let sessions = match workspace {
+                Some(workspace) if limit < usize::MAX => {
+                    self.newest_page(workspace, limit, move |record| {
+                        origins(record.lineage.origin)
+                    })
+                    .await?
+                }
+                _ => {
+                    self.list_page(workspace, limit, |record| origins(record.lineage.origin))
+                        .await?
+                }
+            };
+            Ok(sessions.into_iter().map(SessionBrief::from).collect())
+        }
+
+        async fn summaries_page(
+            &self,
+            listed: Vec<ListedState>,
+            workspace: Option<&Path>,
+            limit: usize,
+            wanted: impl Fn(&SessionRecord) -> bool,
+        ) -> Result<Vec<SessionSummary>> {
+            let candidates = listing::candidates(self, listed, workspace).await?;
+            let mut sessions = Vec::new();
+            for candidate in candidates {
+                if sessions.len() == limit {
+                    break;
+                }
+                let session = match candidate {
+                    Candidate::Listed(summary) => SessionSummary {
+                        record: serde_json::from_str(&summary.value)?,
+                        preview: summary.preview,
+                    },
+                    Candidate::Read(session) => session,
+                };
+                if wanted(&session.record) {
+                    sessions.push(session);
+                }
+            }
+            Ok(sessions)
+        }
+
+        pub async fn summarize(&self, session_ids: &[String]) -> Result<()> {
+            listing::summarize(self, session_ids).await
+        }
+
+        async fn revised_summary(&self, id: &str) -> Result<Option<RevisedSummary>> {
+            listing::revised_summary(self, id).await
+        }
+
+        pub async fn query(&self, query: &SessionQuery) -> Result<SessionPage> {
+            self.require_reader()?.query(query).await
+        }
+
+        pub async fn events(&self, session_id: &str, range: &EventRange) -> Result<EventPage> {
+            self.require_reader()?.events(session_id, range).await
+        }
+
+        pub async fn search_events(&self, query: &EventQuery) -> Result<EventHits> {
+            self.require_reader()?.search_events(query).await
+        }
+
+        pub async fn read_records(
+            &self,
+            session_id: &str,
+            keys: &[String],
+        ) -> Result<Vec<Option<String>>> {
+            self.require_reader()?.read_records(session_id, keys).await
+        }
+
+        fn require_reader(&self) -> Result<&SessionReader> {
+            self.reader.as_ref().ok_or_else(|| {
+                Error::Store(StoreError::Backend(
+                    "this store does not support non-fencing reads".to_owned(),
+                ))
+            })
+        }
+
+        pub async fn summary(&self, id: &str) -> Result<Option<SessionSummary>> {
+            listing::summary(self, id).await
+        }
+
+        pub async fn record(&self, id: &str) -> Result<Option<SessionRecord>> {
+            Ok(self.record_and_base(id).await?.map(|(record, _)| record))
+        }
+
+        pub async fn record_and_base(&self, id: &str) -> Result<Option<RecordAndBase>> {
+            listing::record_and_base(self, id).await
+        }
+
+        pub async fn latest_checkpoint_key(&self, id: &str) -> Result<Option<String>> {
+            listing::latest_checkpoint_key(self, id).await
+        }
+
+        pub async fn load(&self, id: &str) -> Result<StoredSession> {
+            let began = self.store.loading(id);
+            let loaded = loading::load(self, id).await;
+            drop(began);
+            self.store.loaded(id).await;
+            loaded
+        }
+
+        pub async fn advance(
+            &self,
+            id: &str,
+            previous: StoredSession,
+        ) -> Result<(StoredSession, Advance)> {
+            loading::advance(self, id, previous).await
+        }
+
+        pub async fn load_resumable(&self, id: &str) -> Result<ResumableSession> {
+            let began = self.store.loading(id);
+            let loaded = loading::load_resumable(self, id, false).await;
+            drop(began);
+            self.store.loaded(id).await;
+            loaded
+        }
+
+        pub async fn load_resumable_deferred(&self, id: &str) -> Result<ResumableSession> {
+            let began = self.store.loading(id);
+            let loaded = loading::load_resumable(self, id, true).await;
+            drop(began);
+            self.store.loaded(id).await;
+            loaded
+        }
+
+        pub async fn turns(&self, id: &str) -> Result<Vec<StoredTurn>> {
+            loading::turns(self, id).await
+        }
+
+        pub async fn pending_turns(&self, id: &str) -> Result<Vec<StoredTurn>> {
+            loading::pending_turns(self, id).await
+        }
+
+        pub async fn resumable(&self, id: &str) -> Result<Option<Resumable>> {
+            loading::resumable(self, id).await
+        }
+
+        pub async fn turn(&self, id: &str, request_id: &str) -> Result<Option<StoredTurn>> {
+            loading::turn(self, id, request_id).await
+        }
+
+        pub async fn unfinished(&self, stored: &StoredSession) -> Result<Option<Unfinished>> {
+            use crate::facts::{Fact, Input, InputKind, Marker, TurnStatus as Status};
+            let id = &stored.summary.record.session_id;
+            let Some(state) = self.peek(id).await? else {
+                return Ok(None);
+            };
+            let Some((turn, operation)) = state.first_pending_operation() else {
+                return Ok(None);
+            };
+            let turn = turn.to_owned();
+            let input: Value = self.load_payload(id, &operation.input).await?.decode()?;
+            let Some(prompt) = prompt_input(&input) else {
+                return Err(Error::InvalidState(format!(
+                    "session `{id}` holds unfinished turn `{turn}` whose input is not a prompt"
+                )));
+            };
+            let raw = |value: &Value| {
+                serde_json::value::to_raw_value(value).map_err(Error::InvalidPayload)
+            };
+            let mut facts = vec![
+                Fact::Marker(Marker::Status {
+                    turn: turn.clone(),
+                    status: Status::Running,
+                }),
+                Fact::Input(Input {
+                    turn: turn.clone(),
+                    kind: InputKind::Prompt,
+                    value: raw(prompt)?,
+                    metadata: raw(&Value::Object(serde_json::Map::new()))?,
+                    hand: None,
+                    first: None,
+                    session_id: None,
+                    item_id: None,
+                }),
+            ];
+            let continuation = match &operation.continuation {
+                Some(continuation) => Some(self.load_payload(id, continuation).await?.decode()?),
+                None => None,
+            };
+            let mut steps = Vec::with_capacity(operation.steps.len());
+            for (key, step) in &operation.steps {
+                let output = match &step.status {
+                    crate::StepStatus::EffectPending => None,
+                    crate::StepStatus::Completed(output) => {
+                        Some(self.load_payload(id, output).await?.decode()?)
+                    }
+                };
+                steps.push(crate::UnfinishedStep {
+                    key: key.clone(),
+                    kind: step.kind.clone(),
+                    input: self.load_payload(id, &step.input).await?.decode()?,
+                    output,
+                });
+            }
+            let mut steers = Vec::with_capacity(operation.steers.len());
+            for (index, steer) in (operation.retired_steers + 1..).zip(operation.steers.iter()) {
+                steers.push(crate::UnfinishedSteer {
+                    index,
+                    message_id: steer.message_id.clone(),
+                    input: self.load_payload(id, &steer.input).await?.decode()?,
+                    accepted_after: steer.accepted_after_model_call_index,
+                    model_call: steer.model_call_index,
+                });
+            }
+            let checkpoint = stored
+                .checkpoint
+                .as_ref()
+                .map(crate::Checkpoint::value)
+                .transpose()?;
+            let unfinished = crate::UnfinishedTurn {
+                turn: turn.clone(),
+                prompt: prompt.clone(),
+                first: facts.len() as u64 + 1,
+                continuation,
+                steps,
+                steers,
+                retired_model_calls: operation.retired_model_calls,
+            };
+            let backend = self
+                .formats
+                .family(stored.summary.record.family())?
+                .unfinished_facts(
+                    PayloadReader::store(&self.store, id),
+                    checkpoint.as_deref(),
+                    &unfinished,
+                )
+                .await?;
+            let Some(backend) = backend else {
+                return Ok(Some(Unfinished::Unsupported));
+            };
+            facts.extend(backend.turn);
+            Ok(Some(Unfinished::Seeded {
+                turn,
+                settled: backend.settled,
+                facts,
+            }))
+        }
+
+        pub async fn seed_turns(&self, id: &str) -> Result<Vec<crate::SeedFact>> {
+            use crate::facts::{Fact, Input, InputKind, Marker, Outcome, TurnStatus as Status};
+            let raw = |value: &Value| {
+                serde_json::value::to_raw_value(value).map_err(Error::InvalidPayload)
+            };
+            fn prompted(turn: &StoredTurn) -> Option<(&Value, (Outcome, &'static str))> {
+                let outcome = match turn.status {
+                    TurnStatus::Pending => return None,
+                    TurnStatus::Completed => (Outcome::Completed, "completed"),
+                    TurnStatus::Failed => (Outcome::Failed, "failed"),
+                    TurnStatus::Cancelled => (Outcome::Cancelled, "cancelled"),
+                };
+                prompt_input(&turn.input).map(|input| (input, outcome))
+            }
+            let turns = self.sealed_turns(id).await?;
+            let carried = turns
+                .iter()
+                .rev()
+                .find_map(|turn| prompted(turn).map(|(input, outcome)| (turn, input, outcome)));
+            let Some((turn, input, (outcome, status))) = carried else {
+                return Ok(Vec::new());
+            };
+            let result = raw(&serde_json::json!({
+                "type": "result",
+                "request_id": turn.id,
+                "status": status,
+            }))?;
+            let facts = vec![
+                Fact::Marker(Marker::Status {
+                    turn: turn.id.clone(),
+                    status: Status::Running,
+                }),
+                Fact::Input(Input {
+                    turn: turn.id.clone(),
+                    kind: InputKind::Prompt,
+                    value: raw(input)?,
+                    metadata: raw(&Value::Object(serde_json::Map::new()))?,
+                    hand: None,
+                    first: None,
+                    session_id: None,
+                    item_id: None,
+                }),
+                Fact::Marker(Marker::Status {
+                    turn: turn.id.clone(),
+                    status: Status::Finished {
+                        last: 2,
+                        cost_usd: None,
+                        outcome,
+                        result,
+                    },
+                }),
+            ];
+            assert_eq!(facts.len(), 3, "a carried turn opens, prompts and closes");
+            Ok(facts)
+        }
+
+        async fn sealed_turns(&self, id: &str) -> Result<Vec<StoredTurn>> {
+            let Some(mut state) = self.peek_head(id).await? else {
+                return Ok(Vec::new());
+            };
+            let sealed = state.sealed(&mut self.store.clone(), id).await?;
+            let mut operations: Vec<(&str, &OperationState)> = state
+                .operations()
+                .iter()
+                .chain(sealed.iter())
+                .map(|(operation_id, operation)| (operation_id.as_str(), operation))
+                .collect();
+            operations.sort_by_key(|(_, operation)| operation.accepted_order());
+            self.stored_turns(id, operations, true).await
+        }
+
+        pub async fn answers_after(
+            &self,
+            id: &str,
+            request_id: &str,
+        ) -> Result<Option<Vec<(String, String)>>> {
+            loading::facts_answers_after(self, id, request_id).await
+        }
+
+        pub async fn completed_after(&self, id: &str, request_id: &str) -> Result<Vec<String>> {
+            let state = if crate::sim::mutated(crate::sim::Mutation::TurnRereadsSession) {
+                self.peek(id).await?
+            } else {
+                self.peek_head(id).await?
+            };
+            let Some(mut state) = state else {
+                return Ok(Vec::new());
+            };
+            let sealed = state
+                .sealed_since(&mut self.store.clone(), id, request_id)
+                .await?;
+            let every = || state.operations().iter().chain(sealed.iter());
+            let Some(since) = every()
+                .find(|(operation_id, _)| operation_id.as_str() == request_id)
+                .map(|(_, operation)| operation.accepted_order())
+            else {
+                return Ok(Vec::new());
+            };
+            let mut completed: Vec<(u64, String)> = every()
+                .filter(|(_, operation)| {
+                    operation.accepted_order() > since
+                        && matches!(operation.status, OperationStatus::Completed { .. })
+                })
+                .map(|(operation_id, operation)| (operation.accepted_order(), operation_id.clone()))
+                .collect();
+            completed.sort_unstable();
+            Ok(completed
+                .into_iter()
+                .map(|(_, operation_id)| operation_id)
+                .collect())
+        }
+
+        pub async fn steer_read(&self, id: &str, message_id: &str) -> Result<Option<bool>> {
+            if self.store.facts_only()
+                && let Some(facts) = self.store.facts()
+                && let Some(read) = facts
+                    .steer_read(id.to_owned(), message_id.to_owned())
+                    .await?
+            {
+                return Ok(read);
+            }
+            let Some(state) = self.peek(id).await? else {
+                return Ok(None);
+            };
+            let mut pending = false;
+            for operation in state.operations().values() {
+                let Some(receipt) = operation.steer_receipts.get(message_id) else {
+                    continue;
+                };
+                if receipt.withdrawn {
+                    continue;
+                }
+                if operation.steer_read(message_id) {
+                    return Ok(Some(true));
+                }
+                if !operation.status.is_terminal() {
+                    pending = true;
+                }
+            }
+            Ok((!pending).then_some(false))
+        }
+
+        /// Operation `request_id`'s stored continuation (the head's first
+        /// pending operation's when `None`), read and hydrated from the store
+        /// as its family's execution reads it, without an owner or a claim:
+        /// it only reads. `None` when the operation, its continuation or its
+        /// family's reading ahead is missing. Its content key is the stored
+        /// payload's, which an agent checks against its owner's
+        /// (`Agent::prefetch_request_ahead`).
+        pub async fn continuation_ahead(
+            &self,
+            id: &str,
+            request_id: Option<&str>,
+        ) -> Result<Option<ContinuationAhead>> {
+            let mut state = self.require_head(id).await?;
+            let found = |state: &DurableState| match request_id {
+                Some(request_id) => state.operation(request_id).is_some(),
+                None => state.first_pending_operation().is_some(),
+            };
+            let excluded = request_id.is_some_and(|request_id| state.receipts_exclude(request_id));
+            if !found(&state) && !excluded {
+                state
+                    .hydrate(&mut self.store.clone(), id, &mut HashSet::new(), true)
+                    .await?;
+            }
+            let operation = match request_id {
+                Some(request_id) => state.operation(request_id).map(|op| (request_id, op)),
+                None => state.first_pending_operation(),
+            };
+            let Some((operation_id, operation)) = operation else {
+                return Ok(None);
+            };
+            let Some(continuation) = &operation.continuation else {
+                return Ok(None);
+            };
+            let Some(family) = state.session().map(SessionRecord::family) else {
+                return Ok(None);
+            };
+            let loaded = self.load_payload(id, continuation).await?;
+            let key = loaded.key().to_owned();
+            let Some(cursor) = self
+                .formats
+                .family(family)?
+                .hydrate_cursor(PayloadReader::store(&self.store, id), loaded.decode()?)
+                .await?
+            else {
+                return Ok(None);
+            };
+            Ok(Some(ContinuationAhead::new(
+                operation_id.to_owned(),
+                key,
+                cursor,
+            )))
+        }
+
+        pub async fn session(&self, record: SessionRecord) -> Result<DurableSession> {
+            opening::session(self, record).await
+        }
+
+        async fn publish_opened(&self, session: DurableSession) -> Result<DurableSession> {
+            if self.reader.is_some() && self.store.supports_summaries() {
+                let state = session.state().await?;
+                if state.session().is_some() && is_listed(&state) {
+                    session.append(SessionWrite::default()).await?;
+                }
+            }
+            Ok(session)
+        }
+
+        pub async fn prepare_session(&self, record: SessionRecord) -> Result<DurableSession> {
+            DurableSession::prepare_new(self.store.clone(), record).await
+        }
+
+        pub async fn recovery_checkpoint(
+            &self,
+            journal: nanocode_agent_core::SessionCheckpoint,
+        ) -> Result<nanocode_agent_core::SessionCheckpoint> {
+            Ok(self.recovery(journal).await?.0)
+        }
+
+        pub async fn recovery(
+            &self,
+            journal: nanocode_agent_core::SessionCheckpoint,
+        ) -> Result<(nanocode_agent_core::SessionCheckpoint, Option<String>)> {
+            opening::recovery(self, journal).await
+        }
+
+        pub async fn resume(&self, id: &str) -> Result<DurableSession> {
+            opening::resume(self, id).await
+        }
+
+        pub async fn prepare_resume(&self, id: &str) -> Result<DurableSession> {
+            opening::prepare_resume(self, id).await
+        }
+
+        async fn prepare_resume_with(
+            &self,
+            id: &str,
+            loaded: Option<(&str, &Value)>,
+        ) -> Result<DurableSession> {
+            let (record, stored) = self.resume_record(id, loaded).await?;
+            Ok(DurableSession::prepare_shared_described(
+                self.store.clone(),
+                id.to_owned(),
+                None,
+                record,
+            )
+            .await?
+            .stored_as(stored))
+        }
+
+        pub async fn prepare_resume_loaded(
+            &self,
+            stored: &StoredSession,
+        ) -> Result<DurableSession> {
+            opening::prepare_resume_loaded(self, stored).await
+        }
+
+        pub async fn prepare_resume_taking(
+            &self,
+            stored: &mut StoredSession,
+        ) -> Result<DurableSession> {
+            opening::prepare_resume_taking(self, stored).await
+        }
+
+        pub async fn prepare_resume_resumable(
+            &self,
+            resumable: &ResumableSession,
+        ) -> Result<DurableSession> {
+            opening::prepare_resume_resumable(self, resumable).await
+        }
+
+        pub async fn prepare_resume_resumable_taking(
+            &self,
+            resumable: &mut ResumableSession,
+        ) -> Result<DurableSession> {
+            opening::prepare_resume_resumable_taking(self, resumable).await
+        }
+
+        async fn resume_record(
+            &self,
+            id: &str,
+            loaded: Option<(&str, &Value)>,
+        ) -> Result<(Option<SessionRecord>, Option<SessionRecord>)> {
+            let state = self.require_head(id).await?;
+            if let Some(stored) = state.session() {
+                return Ok((None, Some(stored.clone())));
+            }
+            if let (Some(payload), Some((key, checkpoint))) = (state.latest_checkpoint(), loaded)
+                && payload.key() == key
+            {
+                return Ok((Some(self.infer_record(id, checkpoint)?), None));
+            }
+            let inferred = self
+                .native_checkpoint(id, &state)
+                .await?
+                .map(|checkpoint| self.infer_record(id, &checkpoint))
+                .transpose()?;
+            Ok((inferred, None))
+        }
+
+        pub async fn branch(
+            &self,
+            id: &str,
+            at: BranchPoint,
+            workspace: Option<PathBuf>,
+        ) -> Result<SessionSummary> {
+            opening::branch(self, id, at, workspace).await
+        }
+
+        pub async fn branch_with(
+            &self,
+            id: &str,
+            at: BranchPoint,
+            workspace: Option<PathBuf>,
+            transform: impl FnOnce(Option<Value>, Option<&Value>) -> Result<Option<Value>>,
+        ) -> Result<SessionSummary> {
+            let state = self.require(id).await?;
+
+            if !state.pending_operations().is_empty() {
+                return Err(Error::InvalidState(
+                    "conversation rewind refuses pending operations; settle or reconcile them first"
+                        .into(),
+                ));
+            }
+            let mut record = self.source_record(id, &state).await?;
+            let (selected, boundary) = match self.inherited_point(id, &state, &at).await? {
+                Some((selected, boundary)) => {
+                    (selected.map(|payload| (id.to_owned(), payload)), boundary)
+                }
+                None => (
+                    self.local_point(id, &state, &at)?,
+                    self.boundary(id, &state, &at).await?,
+                ),
+            };
+            let branch_id = nanocode_platform::uuid_v7().to_string();
+            let selected = match selected {
+                Some((holder, payload)) => Some(
+                    self.hydrate(&holder, &payload, Some(record.family()))
+                        .await?,
+                ),
+                None => None,
+            };
+            let latest = self.native_checkpoint(id, &state).await?;
+            let mut native = transform(selected, latest.as_ref())?;
+            if let (Some(workspace), Some(Value::Object(object))) = (&workspace, native.as_mut())
+                && object.contains_key("workspace")
+            {
+                object.insert(
+                    "workspace".into(),
+                    Value::String(workspace.display().to_string()),
+                );
+            }
+            record = record.derive(branch_id, Origin::Branch);
+            record.branch = Some(boundary);
+            if workspace.is_some() {
+                record.workspace = workspace;
+            }
+            let checkpoint = native
+                .map(|value| self.encode_native(record.family(), value))
+                .transpose()?;
+
+            record.start_checkpoint = checkpoint.as_ref().map(|payload| payload.key().to_owned());
+            let preview = match &at {
+                BranchPoint::Before(_) => None,
+                _ => self.first_prompt(id, &state).await?,
+            };
+            self.publish(record.clone(), checkpoint, preview.clone())
+                .await?;
+            Ok(SessionSummary { record, preview })
+        }
+
+        async fn source_record(&self, id: &str, state: &DurableState) -> Result<SessionRecord> {
+            if let Some(record) = state.session() {
+                return Ok(record.clone());
+            }
+            let checkpoint = self.native_checkpoint(id, state).await?.ok_or_else(|| {
+                Error::InvalidState("source session has no checkpoint to branch from".into())
+            })?;
+            self.infer_record(id, &checkpoint)
+        }
+
+        fn local_point(
+            &self,
+            id: &str,
+            state: &DurableState,
+            at: &BranchPoint,
+        ) -> Result<Option<(String, EncodedPayload)>> {
+            Ok(match at {
+                BranchPoint::Latest => state
+                    .latest_checkpoint()
+                    .cloned()
+                    .map(|payload| (id.to_owned(), payload)),
+                BranchPoint::Through(turn) => {
+                    let operation = state.operation(turn).ok_or_else(unknown_turn)?;
+                    Some(
+                        settled_checkpoint(&operation.status)
+                            .cloned()
+                            .map(|payload| (id.to_owned(), payload))
+                            .ok_or_else(|| {
+                                Error::InvalidState(
+                                    "the selected turn has no settled checkpoint".into(),
+                                )
+                            })?,
+                    )
+                }
+                BranchPoint::Before(turn) => {
+                    let selected = state.operation(turn).ok_or_else(unknown_turn)?;
+                    let prior = state
+                        .operations()
+                        .values()
+                        .filter(|op| op.accepted_order() < selected.accepted_order())
+                        .max_by_key(|op| op.accepted_order());
+
+                    let complete_history = state
+                        .session()
+                        .map_or(selected.accepted_order() == 1, |record| {
+                            !record.history_pruned
+                        });
+                    match prior {
+                        None if complete_history => Self::start_checkpoint(id, state)?,
+                        Some(prior) => Some(
+                            settled_checkpoint(&prior.status)
+                                .cloned()
+                                .map(|payload| (id.to_owned(), payload))
+                                .ok_or_else(|| {
+                                    Error::InvalidState(
+                                        "checkpoint before the selected turn is unavailable".into(),
+                                    )
+                                })?,
+                        ),
+                        None => {
+                            return Err(Error::InvalidState(
+                                "retained history before the selected turn was pruned".into(),
+                            ));
+                        }
+                    }
+                }
+            })
+        }
+
+        fn start_checkpoint(
+            id: &str,
+            state: &DurableState,
+        ) -> Result<Option<(String, EncodedPayload)>> {
+            let Some(record) = state.session() else {
+                return Ok(None);
+            };
+            if matches!(record.lineage.origin, Origin::Root | Origin::Subagent) {
+                return Ok(None);
+            }
+            match (&record.start_checkpoint, &record.branch) {
+                (Some(key), _) => Ok(Some((id.to_owned(), EncodedPayload::from_key(key)))),
+                (None, Some(_)) => Ok(None),
+                (None, None) => Err(Error::InvalidState(
+                    "history before this session's first turn is held by its source session, which this older session record does not pin".into(),
+                )),
+            }
+        }
+
+        async fn boundary(
+            &self,
+            id: &str,
+            state: &DurableState,
+            at: &BranchPoint,
+        ) -> Result<BranchBoundary> {
+            let order = |turn: &str| state.operation(turn).map(|op| op.accepted_order());
+            let limit = match at {
+                BranchPoint::Latest => state
+                    .operations()
+                    .values()
+                    .filter(|op| settled_checkpoint(&op.status).is_some())
+                    .map(|op| op.accepted_order())
+                    .max()
+                    .unwrap_or(0),
+                BranchPoint::Through(turn) => order(turn).ok_or_else(unknown_turn)?,
+                BranchPoint::Before(turn) => {
+                    order(turn).ok_or_else(unknown_turn)?.saturating_sub(1)
+                }
+            };
+            let through_turn = self
+                .state_turns(id, state)
+                .await?
+                .into_iter()
+                .rev()
+                .find(|turn| order(&turn.id).is_some_and(|order| order <= limit))
+                .map(|turn| turn.id);
+            Ok(BranchBoundary {
+                source_session_id: id.to_owned(),
+                through_turn,
+            })
+        }
+
+        async fn publish(
+            &self,
+            record: SessionRecord,
+            checkpoint: Option<EncodedPayload>,
+            preview: Option<String>,
+        ) -> Result<()> {
+            let mut store = self.store.clone();
+            let id = record.session_id.clone();
+            let target = store.acquire(&id, OwnerId::new()).await?;
+            if target.state.revision != 0 || target.state.payload.is_some() {
+                return Err(Error::InvalidState(
+                    "new branch identity unexpectedly exists".into(),
+                ));
+            }
+            let mut state = DurableState::default();
+            match checkpoint {
+                Some(checkpoint) => {
+                    state.apply_transition(1, Transition::CheckpointCommitted { checkpoint })?;
+                }
+                None => state.advance_revision(1)?,
+            }
+            state.set_session(Some(record));
+            let records = state.stage_records();
+            let summary = if store.supports_summaries() {
+                match summarize(&state, preview)? {
+                    Some(summary) => SummaryUpdate::Set(summary),
+                    None => SummaryUpdate::Unchanged,
+                }
+            } else {
+                SummaryUpdate::Unchanged
+            };
+            store
+                .commit(
+                    &id,
+                    &target.owner,
+                    0,
+                    StateCommit {
+                        payload: &state.checkpoint_payload()?,
+                        records: &records,
+                        events: &[],
+                        summary: &summary,
+                        settle: crate::Settle::Durable,
+                    },
+                )
+                .await?;
+            Ok(())
+        }
+
+        async fn peek(&self, id: &str) -> Result<Option<DurableState>> {
+            let Some(mut state) = self.peek_head(id).await? else {
+                return Ok(None);
+            };
+            state
+                .hydrate(&mut self.store.clone(), id, &mut HashSet::new(), true)
+                .await?;
+            Ok(Some(state))
+        }
+
+        async fn peek_head(&self, id: &str) -> Result<Option<DurableState>> {
+            let stored = self.store.clone().peek(id).await?;
+            if stored.payload.is_none() {
+                return Ok(None);
+            }
+            let state = reduce_peeked(stored)?;
+            if state
+                .session()
+                .is_some_and(|record| record.importing.is_some())
+            {
+                return Ok(None);
+            }
+            Ok(Some(state))
+        }
+
+        async fn require(&self, id: &str) -> Result<DurableState> {
+            self.peek(id).await?.ok_or_else(|| Error::SessionNotFound {
+                session_id: id.to_owned(),
+            })
+        }
+
+        async fn require_head(&self, id: &str) -> Result<DurableState> {
+            self.peek_head(id)
+                .await?
+                .ok_or_else(|| Error::SessionNotFound {
+                    session_id: id.to_owned(),
+                })
+        }
+
+        async fn load_payload(&self, id: &str, payload: &EncodedPayload) -> Result<EncodedPayload> {
+            payload.load(&mut self.store.clone(), id).await
+        }
+
+        async fn hydrate(
+            &self,
+            id: &str,
+            payload: &EncodedPayload,
+            family: Option<HarnessFamily>,
+        ) -> Result<Value> {
+            let value: Value = self.load_payload(id, payload).await?.decode()?;
+            self.hydrate_value(id, value, family, &mut HashSet::new())
+                .await
+        }
+
+        async fn hydrate_value(
+            &self,
+            id: &str,
+            value: Value,
+            family: Option<HarnessFamily>,
+            read: &mut HashSet<String>,
+        ) -> Result<Value> {
+            if is_portable(&value) {
+                return Ok(value);
+            }
+            let format = match family {
+                Some(family) => self.formats.family(family)?,
+                None => self.formats.owner(&value)?,
+            };
+            format
+                .hydrate_noting(PayloadReader::store(&self.store, id), value, read)
+                .await
+        }
+
+        fn encode_native(&self, family: HarnessFamily, value: Value) -> Result<EncodedPayload> {
+            if is_portable(&value) {
+                portable_checkpoint(&value)?
+                    .require_family(family)
+                    .map_err(|error| Error::InvalidState(error.to_string()))?;
+                return EncodedPayload::encode(&value);
+            }
+            self.formats.family(family)?.encode(value)
+        }
+
+        fn infer_record(&self, id: &str, checkpoint: &Value) -> Result<SessionRecord> {
+            if is_portable(checkpoint) {
+                let checkpoint = portable_checkpoint(checkpoint)?;
+                let mut record = SessionRecord::root(id, checkpoint.model(), None)
+                    .with_lineage(checkpoint.lineage().clone());
+                record.created_at_ms = 0;
+                record.updated_at_ms = 0;
+                return Ok(record);
+            }
+            let model = checkpoint
+                .get("model")
+                .and_then(|model| serde_json::from_value::<ModelSelection>(model.clone()).ok())
+                .ok_or_else(|| {
+                    Error::InvalidState("stored checkpoint has no known model".into())
+                })?;
+            if !self.formats.family(model.family())?.owns(checkpoint) {
+                return Err(Error::InvalidState(
+                    "stored checkpoint model belongs to another family".into(),
+                ));
+            }
+            let workspace = checkpoint
+                .get("workspace")
+                .and_then(Value::as_str)
+                .filter(|workspace| !workspace.is_empty())
+                .map(PathBuf::from);
+            Ok(SessionRecord {
+                session_id: id.to_owned(),
+                model,
+                provider: None,
+                workspace,
+                title: None,
+                lineage: Lineage::root(id),
+                created_at_ms: 0,
+                updated_at_ms: 0,
+                history_pruned: false,
+                branch: None,
+                start_checkpoint: None,
+                initial: None,
+                inherited_transcript: Vec::new(),
+                metadata: BTreeMap::new(),
+                has_events: false,
+                event_preview: None,
+                inherited: None,
+                importing: None,
+            })
+        }
+
+        fn transcript(
+            &self,
+            checkpoint: &Value,
+            family: HarnessFamily,
+            turns: &[AdmittedTurn<'_>],
+        ) -> Result<Vec<TranscriptItem>> {
+            value_transcript(&self.formats, checkpoint, family, turns)
+        }
+
+        async fn progress(
+            &self,
+            id: &str,
+            state: &DurableState,
+            family: HarnessFamily,
+        ) -> Result<Option<(String, Value, Vec<String>)>> {
+            let Some((operation_id, operation)) = state.first_pending_operation() else {
+                return Ok(None);
+            };
+            let Some(continuation) = &operation.continuation else {
+                return Ok(None);
+            };
+            let continuation: Value = self.load_payload(id, continuation).await?.decode()?;
+            let Some(view) = self
+                .formats
+                .family(family)?
+                .hydrate_continuation(PayloadReader::store(&self.store, id), continuation)
+                .await?
+            else {
+                return Ok(None);
+            };
+            let unbound: Vec<_> = operation
+                .steers
+                .iter()
+                .filter(|steer| steer.model_call_index.is_none())
+                .map(|steer| steer.input.clone())
+                .collect();
+            let mut steers = Vec::new();
+            for input in EncodedPayload::load_many(&unbound, &mut self.store.clone(), id).await? {
+                let prompt: Prompt = input.decode()?;
+                steers.extend(instruction_text(&prompt.instruction));
+            }
+            Ok(Some((operation_id.to_owned(), view, steers)))
+        }
+
+        async fn loaded_checkpoint(
+            &self,
+            id: &str,
+            state: &DurableState,
+            defers: bool,
+        ) -> Result<Option<HydratedCheckpoint>> {
+            let Some(payload) = state.latest_checkpoint() else {
+                return Ok(None);
+            };
+            let Some((kept, checkpoint)) = self
+                .store
+                .kept_checkpoints
+                .as_deref()
+                .and_then(|kept| kept.take(id).map(|checkpoint| (kept, checkpoint)))
+            else {
+                return self.whole_checkpoint(id, state, defers).await;
+            };
+            if checkpoint.key == payload.key() {
+                kept.note_exact();
+                return Ok(Some((
+                    checkpoint.checkpoint,
+                    checkpoint.payload,
+                    checkpoint.records,
+                    checkpoint.hydrated,
+                )));
+            }
+            let advanced = self
+                .advanced_checkpoint(id, state, Some(checkpoint.into_previous()))
+                .await?;
+            Ok(advanced.map(|(checkpoint, advance)| {
+                kept.note_advanced(advance.reused, advance.decoded);
+                checkpoint
+            }))
+        }
+
+        async fn whole_checkpoint(
+            &self,
+            id: &str,
+            state: &DurableState,
+            defers: bool,
+        ) -> Result<Option<HydratedCheckpoint>> {
+            let Some(payload) = state.latest_checkpoint() else {
+                return Ok(None);
+            };
+            let mut records = HashSet::new();
+            let loaded = payload
+                .load_noting(&mut self.store.clone(), id, &mut records)
+                .await?;
+            let value: Value = loaded.decode()?;
+            if is_portable(&value) {
+                return Ok(Some((value.into(), loaded, records, None)));
+            }
+            let format = match state.session().map(SessionRecord::family) {
+                Some(family) => self.formats.family(family)?,
+                None => self.formats.owner(&value)?,
+            };
+            let reader = PayloadReader::store(&self.store, id);
+            if defers
+                && let Some(head) = format
+                    .hydrate_deferred(reader, &value, &mut records)
+                    .await?
+            {
+                return Ok(Some((head, loaded, records, None)));
+            }
+            let (value, hydrated) = format.hydrate_typed(reader, value, &mut records).await?;
+            Ok(Some((value, loaded, records, hydrated)))
+        }
+
+        async fn advanced_checkpoint(
+            &self,
+            id: &str,
+            state: &DurableState,
+            previous: Option<crate::Previous>,
+        ) -> Result<Option<(HydratedCheckpoint, Advance)>> {
+            let Some(payload) = state.latest_checkpoint() else {
+                return Ok(None);
+            };
+            let Some(previous) = previous else {
+                return Ok(self
+                    .whole_checkpoint(id, state, false)
+                    .await?
+                    .map(|loaded| {
+                        (
+                            loaded,
+                            Advance {
+                                whole: true,
+                                ..Advance::default()
+                            },
+                        )
+                    }));
+            };
+            let mut records = HashSet::new();
+            let loaded = payload
+                .load_noting(&mut self.store.clone(), id, &mut records)
+                .await?;
+            let value: Value = loaded.decode()?;
+            let whole = Advance {
+                whole: true,
+                ..Advance::default()
+            };
+            if is_portable(&value) {
+                return Ok(Some(((value.into(), loaded, records, None), whole)));
+            }
+            let format = match state.session().map(SessionRecord::family) {
+                Some(family) => self.formats.family(family)?,
+                None => self.formats.owner(&value)?,
+            };
+            let advanced = format
+                .advance_typed(
+                    PayloadReader::store(&self.store, id),
+                    value,
+                    &mut records,
+                    previous,
+                )
+                .await?;
+            let advance = Advance {
+                whole: advanced.whole,
+                kept: false,
+                reused: advanced.reused,
+                decoded: advanced.decoded,
+            };
+            Ok(Some((
+                (advanced.checkpoint, loaded, records, advanced.hydrated),
+                advance,
+            )))
+        }
+
+        async fn native_checkpoint(&self, id: &str, state: &DurableState) -> Result<Option<Value>> {
+            match state.latest_checkpoint() {
+                Some(payload) => self
+                    .hydrate(id, payload, state.session().map(SessionRecord::family))
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+
+        async fn state_turns(&self, id: &str, state: &DurableState) -> Result<Vec<StoredTurn>> {
+            let mut operations: Vec<_> = state
+                .operations()
+                .iter()
+                .map(|(turn, op)| (turn.as_str(), op))
+                .collect();
+            operations.sort_by_key(|(_, op)| op.accepted_order());
+            self.stored_turns(id, operations, true).await
+        }
+
+        async fn stored_turns(
+            &self,
+            id: &str,
+            operations: Vec<(&str, &OperationState)>,
+            prompts_only: bool,
+        ) -> Result<Vec<StoredTurn>> {
+            let inputs: Vec<_> = operations.iter().map(|(_, op)| op.input.clone()).collect();
+            let inputs = EncodedPayload::load_many(&inputs, &mut self.store.clone(), id).await?;
+            let mut turns = Vec::new();
+            for ((turn, operation), input) in operations.into_iter().zip(inputs) {
+                let input: Value = input.decode()?;
+                if prompts_only
+                    && input
+                        .get("kind")
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| kind != "prompt")
+                {
+                    continue;
+                }
+                turns.push(StoredTurn {
+                    id: turn.to_owned(),
+                    preview: prompt_text(&input),
+                    status: match operation.status {
+                        OperationStatus::Pending => TurnStatus::Pending,
+                        OperationStatus::Completed { .. } => TurnStatus::Completed,
+                        OperationStatus::Failed { .. } => TurnStatus::Failed,
+                        OperationStatus::Cancelled { .. } => TurnStatus::Cancelled,
+                    },
+                    input,
+                });
+            }
+            Ok(turns)
+        }
+
+        async fn first_prompt(&self, id: &str, state: &DurableState) -> Result<Option<String>> {
+            let Some(first) = state.first_input(&mut self.store.clone(), id).await? else {
+                return Ok(None);
+            };
+            let input: Value = self.load_payload(id, &first).await?.decode()?;
+            Ok(prompt_text(&input))
+        }
+    }
+
+    fn unknown_turn() -> Error {
+        Error::InvalidState("unknown or expired turn".into())
+    }
+
+    const fn settled_checkpoint(status: &OperationStatus) -> Option<&EncodedPayload> {
+        match status {
+            OperationStatus::Completed { checkpoint, .. }
+            | OperationStatus::Failed { checkpoint, .. }
+            | OperationStatus::Cancelled {
+                checkpoint: Some(checkpoint),
+            } => Some(checkpoint),
+            _ => None,
+        }
+    }
+
+    fn is_auxiliary_state(id: &str) -> bool {
+        id.ends_with(":subagents")
+            || id.ends_with(":process-routes")
+            || id.ends_with(":cells")
+            || id.ends_with(crate::pool::POOL)
+    }
+
+    pub(crate) fn is_listed(state: &DurableState) -> bool {
+        let created_child = state.session().is_some_and(|record| {
+            matches!(
+                record.lineage.origin,
+                Origin::Fork | Origin::SideConversation | Origin::Subagent
+            )
+        });
+        let has_events = state.session().is_some_and(|record| record.has_events);
+        state.has_operations() || state.latest_checkpoint().is_some() || created_child || has_events
+    }
+
+    pub(crate) fn summarize(
+        state: &DurableState,
+        preview: Option<String>,
+    ) -> Result<Option<StateSummary>> {
+        let Some(record) = state.session().filter(|_| is_listed(state)) else {
+            return Ok(None);
+        };
+        described(record, preview).map(Some)
+    }
+
+    pub(crate) fn described(
+        record: &SessionRecord,
+        preview: Option<String>,
+    ) -> Result<StateSummary> {
+        let attributes = BTreeMap::from([
+            ("model".to_owned(), record.model.to_string()),
+            ("family".to_owned(), record.family().to_string()),
+            ("origin".to_owned(), origin_name(record.lineage.origin)?),
+        ]);
+        Ok(StateSummary {
+            scope: record
+                .workspace
+                .as_ref()
+                .and_then(|workspace| workspace.to_str())
+                .map(str::to_owned),
+            parent: record.lineage.parent_session_id.clone(),
+            title: record.title.clone(),
+            preview: preview.or_else(|| record.event_preview.clone()),
+            attributes,
+            updated_at_ms: record.updated_at_ms,
+            value: serde_json::to_string(record)?,
+        })
+    }
+
+    fn listed_summary(summary: &SessionSummary) -> Result<StateSummary> {
+        Ok(StateSummary {
+            scope: summary
+                .record
+                .workspace
+                .as_ref()
+                .and_then(|workspace| workspace.to_str())
+                .map(str::to_owned),
+            parent: summary.record.lineage.parent_session_id.clone(),
+            title: summary.record.title.clone(),
+            preview: summary.preview.clone(),
+            attributes: BTreeMap::new(),
+            updated_at_ms: summary.record.updated_at_ms,
+            value: serde_json::to_string(&summary.record)?,
+        })
+    }
+
+    fn origin_name(origin: Origin) -> Result<String> {
+        match serde_json::to_value(origin)? {
+            Value::String(name) => Ok(name),
+            other => Err(Error::InvalidState(format!(
+                "session origin serialized as {other} instead of a string"
+            ))),
+        }
+    }
+
+    fn is_portable(value: &Value) -> bool {
+        value
+            .get("format")
+            .and_then(Value::as_str)
+            .is_some_and(|format| format.starts_with("nanocode-session-checkpoint/"))
+    }
+
+    fn portable_checkpoint(value: &Value) -> Result<nanocode_agent_core::SessionCheckpoint> {
+        let checkpoint: nanocode_agent_core::SessionCheckpoint =
+            serde_json::from_value(value.clone()).map_err(Error::InvalidPayload)?;
+        checkpoint
+            .validate()
+            .map_err(|error| Error::InvalidState(error.to_string()))?;
+        Ok(checkpoint)
+    }
+
+    pub(crate) fn prompt_text(input: &Value) -> Option<String> {
+        nanocode_durability_core::prompt_preview(input)
+    }
+
+    fn instruction_text(instruction: &PromptInput) -> Option<String> {
+        let text = match instruction {
+            PromptInput::Text(text) => text.clone(),
+            PromptInput::Content(items) => items
+                .iter()
+                .filter_map(|item| match item {
+                    UserInput::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        };
+        (!text.trim().is_empty()).then_some(text)
+    }
+
+    fn admitted_turns<'a>(turns: &'a [StoredTurn], state: &DurableState) -> Vec<AdmittedTurn<'a>> {
+        turns
+            .iter()
+            .map(|turn| AdmittedTurn {
+                input: &turn.input,
+                steers: state.operation(&turn.id).map_or(0, |operation| {
+                    operation.retired_steers as usize
+                        + operation
+                            .steers
+                            .iter()
+                            .filter(|steer| steer.model_call_index.is_some())
+                            .count()
+                }),
+            })
+            .collect()
+    }
+}

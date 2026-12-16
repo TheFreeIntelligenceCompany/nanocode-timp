@@ -1,0 +1,8 @@
+format 4 opens as 4
+revision 1
+reencoded identical
+receipt op-0 resident 1 excluded 1
+operation op-0 order 1 {"retired_model_calls":0,"retired_steers":0,"input":"b3:d4ab24e4dfb86ebe5f4be783051ea03e45ef443ba3ac105bc470eab7318dc59f","status":"pending","steps":{},"accepted_order":1}
+payload op-0 input d4ab24e4dfb86ebe5f4be783051ea03e45ef443ba3ac105bc470eab7318dc59f
+receipt pages 0
+hydrated op-0 excluded 1

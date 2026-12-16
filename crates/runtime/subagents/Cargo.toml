@@ -1,0 +1,42 @@
+[package]
+autotests = false
+autobenches = false
+name = "nanocode-subagents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Composable task-tree subagents for Nanocode"
+
+[dependencies]
+nanocode-platform.workspace = true
+nanocode-agent-core.workspace = true
+nanocode-board = { workspace = true, optional = true }
+nanocode-dispatch = { workspace = true, optional = true }
+nanocode-dispatcher = { workspace = true, optional = true }
+nanocode-turnlog.workspace = true
+nanocode-durability-core.workspace = true
+nanocode-schema.workspace = true
+nanocode-sync.workspace = true
+nanocode-tool-contracts.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+nanocode-trace.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+
+[features]
+default = ["board"]
+board = ["dep:nanocode-board", "dep:nanocode-dispatch", "dep:nanocode-dispatcher"]
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+bench = false

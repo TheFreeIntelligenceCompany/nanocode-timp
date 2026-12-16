@@ -1,0 +1,70 @@
+{
+  "package": "@anthropic-ai/claude-code",
+  "version": "2.1.341",
+  "platform_package": "@anthropic-ai/claude-code-linux-x64",
+  "platform_tarball": "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.341.tgz",
+  "platform_integrity": "sha512-/RFy7Mpgfj+RNDr8u8FAIYMvC/utAAmJHJ5fvMIi6lkOr7WRV7i+AnbqChSvqWhRfC2kvo7e/nPIKXx1aDB6zQ==",
+  "executable_sha256": "7ed575937424744e244f16560d71438c1f4e77f3d1487b24d153d2750eb4baaa",
+  "model": "claude-opus-5-5",
+  "capture_flags": [
+    "-p",
+    "--no-session-persistence",
+    "--setting-sources",
+    "--strict-mcp-config",
+    "--no-chrome",
+    "--disable-slash-commands",
+    "--exclude-dynamic-system-prompt-sections"
+  ],
+  "profiles": {
+    "full": [],
+    "expanded": [
+      "--tools",
+      "Agent,Bash,Glob,Grep,Read,Write,Edit,TaskOutput,TaskStop,EnterPlanMode,ExitPlanMode,TaskCreate,TaskGet,TaskList,TaskUpdate,TodoWrite,Skill,WebFetch,WebSearch,ToolSearch"
+    ],
+    "host": [
+      "--permission-prompt-tool",
+      "stdio"
+    ],
+    "bypass": [
+      "--dangerously-skip-permissions"
+    ]
+  },
+  "tool_profiles": {
+    "Bash": "full",
+    "Edit": "expanded",
+    "Read": "expanded",
+    "TaskStop": "expanded",
+    "WebFetch": "expanded",
+    "WebSearch": "expanded",
+    "Write": "expanded",
+    "TaskCreate": "expanded",
+    "TaskGet": "expanded",
+    "TaskList": "expanded",
+    "TaskUpdate": "expanded",
+    "Monitor": "full",
+    "ScheduleWakeup": "full"
+  },
+  "artifacts": [
+    {
+      "path": "prompts/claude-code-system.json",
+      "sha256": "8ab2169f60eac1cd84111d0ec37627d27bb97e476d5e7b4e304c4fc7ee94b9ae"
+    },
+    {
+      "path": "tools/src/tools/upstream.json",
+      "sha256": "6d31136af2122a0b2c62c072121fc117de30b8fb0ffcc487dcc0abae0df6b579"
+    },
+    {
+      "path": "prompts/bash-first.json",
+      "sha256": "54bcf5498b99c422f504472ff1878900f431b0cd3fc28b8e08438f3c09055b11"
+    }
+  ],
+  "scope": "Exact SDK identity and core text blocks, and model-visible tool names, descriptions and input schemas from official CLI requests to a local Messages stub with a dummy API key. Request-specific billing, authentication, cache policy, environment, project memory and attribution remain separate host context. Bash uses the upstream default catalog profile, which has no Glob or Grep and searches through the shell. Captured contract availability is not a claim of implementing every Claude Code host action. TaskOutput, TodoWrite and Skill remain separately supplied SDK extensions when registered. The bypass profile and bash_first_models captures, run with --dangerously-skip-permissions, give prompts/bash-first.json: the bypass permissions note and the Bash line it removes, for the models whose capture carries that note. Monitor and ScheduleWakeup come from the full profile, as a default print-mode request carries them; the Claude direct catalog serves them on a hand from its background jobs.",
+  "bash_first_models": [
+    "claude-fable-5-1",
+    "claude-fable-5-2",
+    "claude-haiku-5-5",
+    "claude-mythos-5-2",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5"
+  ]
+}

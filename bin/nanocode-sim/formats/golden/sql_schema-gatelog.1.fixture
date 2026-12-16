@@ -1,0 +1,20 @@
+sql_schema gatelog 1
+sqlite
+  CREATE TABLE IF NOT EXISTS nanocode_formats (component TEXT PRIMARY KEY, version INTEGER NOT NULL) WITHOUT ROWID
+  CREATE TABLE IF NOT EXISTS mws_root (session INTEGER PRIMARY KEY, slot INTEGER NOT NULL, root INTEGER NOT NULL, id TEXT NOT NULL)
+  CREATE TABLE IF NOT EXISTS mws_gate (id INTEGER PRIMARY KEY, body BLOB NOT NULL, chunks BLOB)
+  CREATE TABLE IF NOT EXISTS mws_spill (gate INTEGER NOT NULL, piece INTEGER NOT NULL, body BLOB NOT NULL, PRIMARY KEY (gate, piece)) WITHOUT ROWID
+  CREATE TABLE IF NOT EXISTS mws_template (digest BLOB PRIMARY KEY, body BLOB NOT NULL) WITHOUT ROWID
+  INSERT INTO nanocode_formats (component, version) VALUES (?1, CAST(?2 AS INTEGER)) ON CONFLICT (component) DO UPDATE SET version = excluded.version -- gatelog, 1
+postgres
+  CREATE TABLE IF NOT EXISTS nanocode_formats (component TEXT PRIMARY KEY, version BIGINT NOT NULL)
+  CREATE TABLE IF NOT EXISTS mws_head (session BIGINT PRIMARY KEY, epoch BIGINT NOT NULL, last BIGINT NOT NULL, root BIGINT NOT NULL, root_day INTEGER NOT NULL, checksum BIGINT NOT NULL, id TEXT NOT NULL) WITH (fillfactor = 60)
+  CREATE TABLE IF NOT EXISTS mws_gate (session BIGINT NOT NULL, seq BIGINT NOT NULL, day INTEGER NOT NULL, body BYTEA NOT NULL, PRIMARY KEY (session, seq, day)) PARTITION BY RANGE (day)
+  ALTER TABLE mws_gate ALTER COLUMN body SET STORAGE EXTERNAL
+  CREATE TABLE IF NOT EXISTS mws_chunk (session BIGINT NOT NULL, seq BIGINT NOT NULL, ord INTEGER NOT NULL, day INTEGER NOT NULL, hash BYTEA NOT NULL, body BYTEA NOT NULL, PRIMARY KEY (session, seq, ord, day)) PARTITION BY RANGE (day)
+  ALTER TABLE mws_chunk ALTER COLUMN body SET STORAGE EXTERNAL
+  CREATE TABLE IF NOT EXISTS mws_template (digest BYTEA PRIMARY KEY, body BYTEA NOT NULL)
+  ALTER TABLE mws_template ALTER COLUMN body SET STORAGE EXTERNAL
+  CREATE OR REPLACE FUNCTION mws_days(first integer, count integer) RETURNS integer LANGUAGE plpgsql AS $days$ BEGIN FOR d IN first..first + count - 1 LOOP EXECUTE format('CREATE TABLE IF NOT EXISTS mws_gate_d%s PARTITION OF mws_gate FOR VALUES FROM (%s) TO (%s)', d, d, d + 1); EXECUTE format('CREATE TABLE IF NOT EXISTS mws_chunk_d%s PARTITION OF mws_chunk FOR VALUES FROM (%s) TO (%s)', d, d, d + 1); END LOOP; RETURN count; END $days$
+  CREATE OR REPLACE FUNCTION mws_retire(before integer) RETURNS integer LANGUAGE plpgsql AS $retire$ DECLARE dropped integer := 0; part record; BEGIN IF EXISTS (SELECT 1 FROM mws_head WHERE root_day < before) THEN RAISE EXCEPTION 'mws_retire: % sessions still read gates before day %', (SELECT count(*) FROM mws_head WHERE root_day < before), before; END IF; FOR part IN SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent IN ('mws_gate'::regclass, 'mws_chunk'::regclass) AND CAST(substring(c.relname FROM '_d([0-9]+)$') AS integer) < before LOOP EXECUTE format('DROP TABLE %I', part.relname); dropped := dropped + 1; END LOOP; RETURN dropped; END $retire$
+  INSERT INTO nanocode_formats (component, version) VALUES ($1::text, CAST($2::text AS BIGINT)) ON CONFLICT (component) DO UPDATE SET version = excluded.version -- gatelog, 1
