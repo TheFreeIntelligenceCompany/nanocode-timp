@@ -1,0 +1,327 @@
+#!/usr/bin/env bash
+# TIMP Confidential H200 Demo — zero-FreePi standalone installer
+#   1. TIMP verifying proxy + CLI (Intel TDX DCAP + TLS SPKI pin + OpenAI API)
+#   2. Optional nc-timp (open-source nanocode terminal coding agent, macOS arm64)
+#   3. Local Base Sepolia testnet wallet at ~/.timp/wallet.key (mode 0600)
+#
+# No FreePi, no Node/npm, no sudo. Safe to re-run; never overwrites an existing
+# wallet. Installs only into your home folder:
+#   ~/.timp-open            TIMP protocol code + Python environment
+#   ~/.local/bin/timp-open  the launcher you run afterwards
+#   ~/.local/bin/nc-timp    open-source nanocode harness (macOS arm64 binary)
+#   ~/.timp/wallet.key      your Base Sepolia testnet wallet (mode 0600)
+set -euo pipefail
+
+REPO_URL="${TIMP_REPO_URL:-https://github.com/TheFreeIntelligenceCompany/tee-inference-marketplace-protocol.git}"
+REPO_BRANCH="${TIMP_REPO_BRANCH:-feat/phala-h100-verifiable-inference}"
+NC_RELEASE_URL="${TIMP_NC_RELEASE_URL:-https://github.com/TheFreeIntelligenceCompany/nanocode-timp/releases/download/v0.1.0-timp/nc-timp-darwin-arm64.tar.gz}"
+INSTALL_DIR="${TIMP_OPEN_DIR:-$HOME/.timp-open}"
+BIN_DIR="$HOME/.local/bin"
+LAUNCHER="$BIN_DIR/timp-open"
+WALLET_DIR="$HOME/.timp"
+WALLET_KEY="$WALLET_DIR/wallet.key"
+
+if [[ -t 1 ]]; then B=$'\033[1m'; G=$'\033[32m'; R=$'\033[31m'; N=$'\033[0m'; else B=""; G=""; R=""; N=""; fi
+step() { printf '\n%s==> %s%s\n' "$B" "$*" "$N"; }
+die()  { printf '\n%sSetup stopped:%s %s\nRe-running this command is safe once fixed.\n' "$R$B" "$N" "$*" >&2; exit 1; }
+
+# --- Preflight -------------------------------------------------------------
+OS="$(uname -s)"
+ARCH="$(uname -m)"
+[[ "$OS" == Darwin || "$OS" == Linux ]] || die "macOS or Linux is required (detected: $OS)."
+
+missing=0
+if ! command -v curl >/dev/null 2>&1; then
+  echo "  - Missing: curl (install it with your OS package manager)" >&2; missing=1
+fi
+if ! git --version >/dev/null 2>&1; then
+  echo "  - Missing: git (macOS: run 'xcode-select --install'; Linux: install git)" >&2; missing=1
+fi
+(( missing == 0 )) || die "missing prerequisites (listed above)."
+
+mkdir -p "$BIN_DIR" "$WALLET_DIR"
+
+# --- 1. TIMP verifying proxy + CLI -----------------------------------------
+step "1/3 Installing open-source TIMP verifying proxy & CLI (with Intel TDX DCAP verifier)"
+UV_BIN="$(command -v uv || true)"
+if [[ -z "$UV_BIN" ]]; then
+  echo "Installing uv (Python package manager) into $BIN_DIR ..."
+  curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$BIN_DIR" UV_NO_MODIFY_PATH=1 sh
+  UV_BIN="$BIN_DIR/uv"
+fi
+[[ -x "$UV_BIN" ]] || die "uv could not be installed. See https://docs.astral.sh/uv/ and re-run."
+
+if [[ -d "$INSTALL_DIR/.git" ]]; then
+  git -C "$INSTALL_DIR" fetch --quiet --depth 1 origin "$REPO_BRANCH" \
+    && git -C "$INSTALL_DIR" checkout --quiet -f FETCH_HEAD
+else
+  git clone --quiet --depth 1 --branch "$REPO_BRANCH" "$REPO_URL" "$INSTALL_DIR"
+fi || die "could not download TIMP into $INSTALL_DIR.
+Check that you have access to $REPO_URL (if the repository is private, run 'gh auth login' or make it public) and check your internet connection.
+If $INSTALL_DIR exists and is not a git checkout, move it aside first."
+
+(cd "$INSTALL_DIR/protocol" && "$UV_BIN" sync --quiet --extra dcap) \
+  || die "the Python environment in $INSTALL_DIR/protocol could not be built (see the uv error above)."
+
+# --- 2. Optional nanocode terminal harness (nc-timp) -----------------------
+step "2/3 Installing nc-timp (open-source nanocode terminal harness, optional)"
+NC_BIN=""
+if [[ "$OS" == Darwin && "$ARCH" == arm64 ]]; then
+  tmp_tar="$(mktemp /tmp/nc-timp.XXXXXX.tar.gz)"
+  if curl -fsSL "$NC_RELEASE_URL" -o "$tmp_tar" && tar -xzf "$tmp_tar" -C "$BIN_DIR" nc-timp; then
+    chmod +x "$BIN_DIR/nc-timp"
+    NC_BIN="$BIN_DIR/nc-timp"
+    echo "Installed nc-timp -> $NC_BIN"
+  else
+    echo "Note: could not download prebuilt nc-timp binary; continuing with standalone TIMP CLI + OpenAI proxy." >&2
+  fi
+  rm -f "$tmp_tar"
+else
+  echo "Prebuilt nc-timp binary is currently macOS arm64; skipping (standalone TIMP CLI + OpenAI proxy work everywhere)."
+fi
+
+# --- 3. Local wallet + timp-open launcher ----------------------------------
+step "3/3 Setting up local Base Sepolia wallet & 'timp-open' launcher"
+VENV_PY="$INSTALL_DIR/protocol/.venv/bin/python3"
+
+WALLET_ADDR="$("$VENV_PY" - "$WALLET_KEY" <<'PY'
+import os, pathlib, sys
+from eth_account import Account
+
+key_path = pathlib.Path(sys.argv[1])
+key_path.parent.mkdir(parents=True, exist_ok=True)
+if key_path.exists():
+    raw = key_path.read_text().strip()
+    acct = Account.from_key(raw)
+else:
+    acct = Account.create()
+    fd = os.open(str(key_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write("0x" + acct.key.hex().lstrip("0x") + "\n")
+print(acct.address)
+PY
+)" || die "could not create or read local wallet at $WALLET_KEY."
+
+{
+  echo '#!/usr/bin/env bash'
+  echo '# Generated by the zero-FreePi TIMP setup.sh. Re-run setup to update.'
+  printf 'INSTALL_DIR=%q\nNC_BIN=%q\n' "$INSTALL_DIR" "$NC_BIN"
+  cat <<'LAUNCHER'
+set -euo pipefail
+
+KEY="${TIMP_KEY_FILE:-$HOME/.timp/wallet.key}"
+PORT="${TIMP_PORT:-8787}"
+LOG="$INSTALL_DIR/proxy.log"
+
+# Live H200 enclave on Base Sepolia. The proxy refuses to talk to anything
+# whose Intel TDX quote does not match these exact measurements.
+export TIMP_RPC_URL="${TIMP_RPC_URL:-https://sepolia.base.org}"
+export TIMP_CONTRACT_ADDRESS="${TIMP_CONTRACT_ADDRESS:-0xA54538446Add7a6cCbb62087eA9a433eA712806e}"
+export TIMP_PROVIDERS="${TIMP_PROVIDERS:-https://536e8313ae69369f7a81b091726fb51cc9e44172-8788s.dstack-pha1-use1.phala.network}"
+export TIMP_EXPECTED_CHAIN_ID="${TIMP_EXPECTED_CHAIN_ID:-84532}"
+export TIMP_CONFIRMATIONS="${TIMP_CONFIRMATIONS:-16}"
+export TIMP_PROXY_TOKEN="${TIMP_PROXY_TOKEN:-timp-local}"
+PINNED='{"mrtd":["83baf004a06c83f6371d4d9e19c8bb1ead734ba7696e56d6b52271011394a6f24efecc27af3b5c1da41594dbfa706e97"],"rtmr3":["5d1efa3e2a1d34f2e867c85cb946d20c0b8d7586fa331558274a275e4934970dfe2dc0c2cc5dda3c94ab952aacc46f3b"]}'
+export TIMP_EXPECTED_MEASUREMENTS="${TIMP_EXPECTED_MEASUREMENTS:-$PINNED}"
+export TIMP_PYTHON="$INSTALL_DIR/protocol/.venv/bin/python3"
+export TIMP_PROXY_URL="http://127.0.0.1:$PORT/v1"
+export TIMP_API_KEY="$TIMP_PROXY_TOKEN"
+
+timp() { local cmd="$1"; shift; (cd "$INSTALL_DIR/protocol" && exec "$TIMP_PYTHON" -m timp "$cmd" --private-key-file "$KEY" "$@"); }
+proxy_up() { curl --noproxy '*' -fsS -m 2 "http://127.0.0.1:$PORT/healthz" 2>/dev/null | grep -q timp-autopilot-proxy; }
+port_busy() { curl --noproxy '*' -s -m 2 -o /dev/null "http://127.0.0.1:$PORT/" 2>/dev/null; }
+
+wallet_addr() {
+  "$TIMP_PYTHON" -c 'import pathlib,sys; from eth_account import Account; print(Account.from_key(pathlib.Path(sys.argv[1]).read_text().strip()).address)' "$KEY"
+}
+
+check_funds() {
+  local json verdict
+  if ! json="$(timp status --json 2>&1)"; then
+    echo "Note: could not read your balances right now; continuing anyway." >&2
+    return 0
+  fi
+  verdict="$(printf '%s' "$json" | "$TIMP_PYTHON" -c '
+import json, sys
+raw = sys.stdin.read(); s = json.loads(raw[raw.find("{"):])
+need = [n for n, v in (("ETH", s["eth_balance_wei"]), ("USDC", s["usdc_balance_micro"])) if v == 0]
+print(" ".join(need) + " " + s["buyer_address"] if need and s["total_remaining_micro_usdc"] == 0 else "ok")
+' 2>/dev/null || echo ok)"
+  [[ "$verdict" == ok ]] && return 0
+  local addr="${verdict##* }" need="${verdict% *}"
+  cat >&2 <<EOF
+
+Your Base Sepolia testnet wallet still needs: ${need// / and }
+
+  Wallet address:  $addr
+
+Get free practice tokens (no real money):
+  USDC (pick "Base Sepolia"):  https://faucet.circle.com/
+  ETH  (one-time network fee): https://portal.cdp.coinbase.com/products/faucet
+
+Check with:  ~/.local/bin/timp-open status
+EOF
+  exit 1
+}
+
+PROXY_PID=""
+cleanup() { [[ -n "$PROXY_PID" ]] && kill "$PROXY_PID" 2>/dev/null || true; }
+
+start_proxy() {
+  if proxy_up; then return 0; fi
+  if port_busy; then
+    echo "Port $PORT is used by another program. Pick another port: TIMP_PORT=8790 ~/.local/bin/timp-open" >&2
+    exit 1
+  fi
+  echo "Starting verifying proxy on 127.0.0.1:$PORT (pinning H200 TDX measurements)..." >&2
+  (cd "$INSTALL_DIR/protocol" && exec "$TIMP_PYTHON" -m timp up --private-key-file "$KEY" --port "$PORT") >"$LOG" 2>&1 &
+  PROXY_PID=$!
+  for _ in $(seq 1 60); do
+    proxy_up && return 0
+    if ! kill -0 "$PROXY_PID" 2>/dev/null; then
+      echo "The TIMP proxy stopped before it was ready. Last lines of $LOG:" >&2
+      tail -n 20 "$LOG" >&2; exit 1
+    fi
+    sleep 0.5
+  done
+  echo "The TIMP proxy did not respond in 30 seconds. Check $LOG." >&2; exit 1
+}
+
+run_chat() {
+  local prompt="$*"
+  check_funds
+  timp chat --model "Qwen/Qwen4-35B-A3B-FP8" --prompt "$prompt"
+}
+
+run_nc() {
+  if [[ -z "$NC_BIN" || ! -x "$NC_BIN" ]]; then
+    echo "nc-timp binary is not installed on this platform ($OSTYPE). Use 'timp-open \"your prompt\"' or 'timp-open up' with any OpenAI client." >&2
+    exit 1
+  fi
+  check_funds
+  trap cleanup EXIT INT TERM
+  start_proxy
+  OPENAI_BASE_URL="http://127.0.0.1:$PORT/v1" OPENAI_API_KEY="$TIMP_PROXY_TOKEN" \
+    "$NC_BIN" "$@"
+}
+
+usage() {
+  cat <<'EOF'
+timp-open: Zero-FreePi open-source TIMP + live confidential H200 (Qwen/Qwen4-35B-A3B-FP8)
+
+  timp-open verify             Cryptographically verify H200 TDX quote & TLS pin (no tokens needed!)
+  timp-open "your question"    Send one verified prompt directly to the H200
+  timp-open nc                 Open the nanocode (nc-timp) terminal coding agent
+  timp-open up                 Run OpenAI-compatible proxy at http://127.0.0.1:8787/v1
+  timp-open wallet             Show your Base Sepolia wallet address & faucet links
+  timp-open status             Show ETH/USDC balances, active channels, and proxy status
+  timp-open proof              Show pinned TLS SPKI, enclave quote & latest signed receipt
+  timp-open reclaim            Close expired channels and reclaim unused testnet USDC
+  timp-open models             List verified models & micro-USDC pricing
+EOF
+}
+
+verify_enclave() {
+  (cd "$INSTALL_DIR/protocol" && "$TIMP_PYTHON" - <<'PY'
+import json, os
+from timp.buyer import verify_dcap_tdx_attestation, verify_provider_tls_attestation
+
+url = os.environ["TIMP_PROVIDERS"].split(",")[0].strip()
+expected = json.loads(os.environ["TIMP_EXPECTED_MEASUREMENTS"])
+pin, report = verify_provider_tls_attestation(
+    url,
+    attestation_verifier=lambda r, nonce, meter, spki: verify_dcap_tdx_attestation(
+        r, nonce, meter, spki, expected_measurements=expected
+    ),
+    allow_unverified_dev_attestation=False,
+)
+print("VERIFIED: Intel TDX DCAP quote + pinned MRTD/RTMR3 + live TLS SPKI match (0 tokens spent)")
+print(json.dumps({
+    "provider_url": url,
+    "meter_address": report.get("meter_address"),
+    "tls_spki_sha256": "0x" + pin.hex(),
+    "tdx_quote_collected": report.get("tdx_quote_collected"),
+    "gpu_collected": (report.get("gpu_evidence") or {}).get("collected"),
+    "tdx_gpu_report_data_match": report.get("report_data") == (report.get("gpu_evidence") or {}).get("nonce"),
+}, indent=2))
+PY
+  )
+}
+
+case "${1:-}" in
+  ""|help|-h|--help)  usage ;;
+  verify)             verify_enclave ;;
+  nc|nanocode)        shift; run_nc "$@" ;;
+  up)                 shift; timp up --port "$PORT" "$@" ;;
+  wallet|fund)
+    addr="$(wallet_addr)"
+    echo "Wallet address: $addr"
+    echo "Key file:       $KEY (mode 0600, stays local)"
+    echo "USDC faucet:    https://faucet.circle.com/ (select Base Sepolia)"
+    echo "ETH faucet:     https://portal.cdp.coinbase.com/products/faucet"
+    echo ""
+    timp status || true
+    ;;
+  status)
+    timp status
+    if proxy_up; then echo "Local proxy: running on http://127.0.0.1:$PORT/v1"; else echo "Local proxy: stopped (start with ~/.local/bin/timp-open up)"; fi
+    ;;
+  proof)
+    if ! proxy_up; then echo "Start the proxy first: ~/.local/bin/timp-open up" >&2; exit 1; fi
+    curl --noproxy '*' -fsS -H "Authorization: Bearer $TIMP_PROXY_TOKEN" "http://127.0.0.1:$PORT/timp/proof"
+    echo ""
+    ;;
+  reclaim|models|mcp) cmd="$1"; shift; timp "$cmd" "$@" ;;
+  chat)               shift; run_chat "$@" ;;
+  *)                  run_chat "$@" ;;
+esac
+LAUNCHER
+} >"$LAUNCHER"
+chmod +x "$LAUNCHER"
+
+# Add ~/.local/bin to PATH for future shells
+path_note=""
+case ":$PATH:" in
+  *":$BIN_DIR:"*) ;;
+  *)
+    sh_name="${SHELL:-}"
+    case "${sh_name##*/}" in
+      zsh)  rc="$HOME/.zshrc" ;;
+      bash) [[ "$OS" == Darwin ]] && rc="$HOME/.bash_profile" || rc="$HOME/.bashrc" ;;
+      fish) rc="" ;;
+      *)    rc="$HOME/.profile" ;;
+    esac
+    if [[ -n "$rc" ]]; then
+      line='export PATH="$HOME/.local/bin:$PATH"'
+      grep -qsF "$line" "$rc" || printf '\n# Added by the TIMP installer\n%s\n' "$line" >>"$rc"
+      path_note="(Added ~/.local/bin to your PATH in $rc, so new terminals can run 'timp-open' directly.)"
+    else
+      path_note="(fish users: run 'fish_add_path ~/.local/bin' to run 'timp-open' directly.)"
+    fi
+    ;;
+esac
+
+cat <<DONE
+
+${G}${B}Setup complete (zero FreePi, zero Node/npm).${N}
+
+  Your Base Sepolia wallet:  $WALLET_ADDR
+  Key file (local only):     $WALLET_KEY
+
+Two steps left:
+  1. Fund that address with free Base Sepolia testnet tokens (practice money):
+       USDC (select "Base Sepolia"):  https://faucet.circle.com/
+       ETH  (one-time network fee):   https://portal.cdp.coinbase.com/products/faucet
+
+  2. Send a verified prompt to the live confidential H200:
+       ~/.local/bin/timp-open "Explain in one sentence why hardware attestation matters."
+
+  Or launch the open-source nanocode terminal agent (macOS arm64):
+       ~/.local/bin/timp-open nc
+
+  Or start the OpenAI-compatible proxy for curl / Python SDK / any agent:
+       ~/.local/bin/timp-open up
+
+  All commands: ~/.local/bin/timp-open help
+  ${path_note}
+DONE

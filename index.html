@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TIMP — Open-Source Confidential H200 Demo (Zero FreePi)</title>
+  <meta name="description" content="Try verifiable confidential AI on a live Intel TDX + NVIDIA H200 enclave using pure open-source TIMP, nanocode (nc-timp), or any OpenAI-compatible client — no FreePi, no Node/npm." />
+  <style>
+    :root {
+      --bg: #faf9f6;
+      --surface: #ffffff;
+      --surface-2: #f3f1ec;
+      --text: #161614;
+      --muted: #55534d;
+      --border: #e5e2da;
+      --accent: #0f62fe;
+      --accent-soft: #eef4ff;
+      --green: #0e7a48;
+      --green-soft: #eaf7f0;
+      --amber: #8a4b08;
+      --amber-soft: #fef6ea;
+      --code-bg: #15171a;
+      --code-fg: #f3f4f6;
+      --radius: 10px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code {
+      font-family: var(--mono);
+      font-size: 0.87em;
+      background: var(--surface-2);
+      padding: 0.14em 0.36em;
+      border-radius: 5px;
+      overflow-wrap: anywhere;
+    }
+    pre {
+      margin: 0;
+      background: var(--code-bg);
+      color: var(--code-fg);
+      padding: 13px 15px;
+      border-radius: 0 0 var(--radius) var(--radius);
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.55;
+    }
+    pre code { background: none; padding: 0; font-size: inherit; color: inherit; overflow-wrap: normal; }
+    .wrap { max-width: 700px; margin: 0 auto; padding: 36px 20px 80px; }
+
+    .eyebrow {
+      display: inline-flex; align-items: center; gap: 8px;
+      font-size: 12.5px; font-weight: 600; color: var(--green);
+      background: var(--green-soft); border: 1px solid #c7ead7;
+      padding: 4px 10px; border-radius: 999px; margin-bottom: 14px;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
+    h1 {
+      margin: 0 0 12px;
+      font-size: clamp(26px, 4.5vw, 34px);
+      line-height: 1.18; letter-spacing: -0.02em;
+    }
+    .lead { margin: 0 0 22px; color: var(--muted); font-size: 16px; }
+    .callout {
+      background: var(--surface); border: 1px solid var(--border);
+      border-left: 3px solid var(--accent); border-radius: var(--radius);
+      padding: 13px 16px; font-size: 14px; color: var(--muted); margin-bottom: 28px;
+    }
+    .callout strong { color: var(--text); }
+    .callout.warn { background: var(--amber-soft); border-color: #f2dcb8; border-left-color: var(--amber); color: #5c3407; }
+
+    h2 { margin: 36px 0 12px; font-size: 20px; letter-spacing: -0.015em; }
+    h3 { margin: 20px 0 8px; font-size: 15.5px; }
+    p { margin: 0 0 12px; }
+    .muted { color: var(--muted); font-size: 14px; }
+
+    .step {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 18px 18px 16px; margin-bottom: 16px;
+    }
+    .step-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
+    .num {
+      flex: 0 0 auto; width: 24px; height: 24px; border-radius: 50%;
+      background: var(--text); color: #fff; font-size: 13px; font-weight: 700;
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .step-title { font-size: 16px; font-weight: 700; margin: 0; }
+    .ok { font-size: 13.5px; color: var(--green); margin: 10px 0 0; }
+
+    .code-wrap {
+      border: 1px solid #2b2f36; border-radius: var(--radius);
+      margin: 10px 0 12px; overflow: hidden;
+    }
+    .code-head {
+      display: flex; justify-content: space-between; align-items: center;
+      background: #1f2329; color: #b5bcc6; font-size: 12px; font-family: var(--mono);
+      padding: 6px 12px; border-bottom: 1px solid #2b2f36;
+    }
+    .copy-btn {
+      background: #2c313a; color: #e5e7eb; border: 1px solid #3d4450;
+      border-radius: 6px; padding: 3px 9px; font-size: 11.5px; font-family: var(--sans);
+      cursor: pointer;
+    }
+    .copy-btn:hover { background: #383f4b; }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
+    @media (max-width: 580px) { .grid-2 { grid-template-columns: minmax(0, 1fr); } }
+    .card {
+      background: var(--surface-2); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 13px 14px; font-size: 13.5px;
+    }
+    .card strong { display: block; margin-bottom: 4px; color: var(--text); }
+    .card p { margin: 0 0 8px; color: var(--muted); }
+
+    table { width: 100%; border-collapse: collapse; margin: 12px 0 18px; font-size: 13px; table-layout: fixed; }
+    th, td {
+      text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border);
+      vertical-align: top; overflow-wrap: anywhere;
+    }
+    th { width: 32%; color: var(--muted); font-weight: 600; }
+    td code { font-size: 12px; }
+
+    details {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 12px 15px; margin-bottom: 10px;
+    }
+    summary { cursor: pointer; font-weight: 600; font-size: 14.5px; }
+    details > div { margin-top: 10px; font-size: 14px; color: var(--muted); }
+
+    footer {
+      margin-top: 44px; padding-top: 18px; border-top: 1px solid var(--border);
+      font-size: 13px; color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <div class="eyebrow"><span class="dot"></span> Live Intel TDX + NVIDIA H200 · Open-Source Standalone</div>
+    <h1>Verifiable Confidential AI — Zero FreePi</h1>
+    <p class="lead">
+      Run <code>Qwen/Qwen4-35B-A3B-FP8</code> inside a live Intel TDX + NVIDIA H200 confidential enclave using pure open-source <strong>TIMP</strong>, <strong>nanocode (<code>nc-timp</code>)</strong>, or any OpenAI-compatible client. No FreePi account, no Node/npm, no sudo.
+    </p>
+
+    <div class="callout">
+      <strong>Verify before you pay a cent:</strong> After Step 1, you can run <code>~/.local/bin/timp-open verify</code> to cryptographically validate the enclave's Intel TDX v4 DCAP quote against Intel PCS and pin its TLS public key — with <strong>zero tokens</strong> and <strong>zero faucets</strong>.
+    </div>
+
+    <section id="setup">
+      <h2>Quickstart (3 steps)</h2>
+
+      <div class="step">
+        <div class="step-head"><span class="num">1</span><h3 class="step-title">Install TIMP + optional nanocode harness &amp; create a local wallet</h3></div>
+        <p class="muted">Requires macOS or Linux with <code>git</code> and <code>curl</code>. Installs only into <code>~/.timp-open</code>, <code>~/.local/bin/timp-open</code>, optional <code>~/.local/bin/nc-timp</code> (macOS arm64), and creates a local Base Sepolia key at <code>~/.timp/wallet.key</code> (mode <code>0600</code>).</p>
+        <div class="code-wrap">
+          <div class="code-head">
+            <span>terminal</span>
+            <button class="copy-btn" type="button" data-copy>Copy</button>
+          </div>
+          <pre><code>curl -fsSL https://thefreeintelligencecompany.github.io/nanocode-timp/setup.sh | bash</code></pre>
+        </div>
+        <p class="muted">Verify the live H200 hardware attestation immediately (no tokens needed):</p>
+        <div class="code-wrap">
+          <div class="code-head">
+            <span>terminal · zero-token cryptographic check</span>
+            <button class="copy-btn" type="button" data-copy>Copy</button>
+          </div>
+          <pre><code>~/.local/bin/timp-open verify</code></pre>
+        </div>
+        <p class="ok"><strong>Done when</strong> you see <code>VERIFIED: Intel TDX DCAP quote + pinned MRTD/RTMR3 + live TLS SPKI match</code>.</p>
+      </div>
+
+      <div class="step">
+        <div class="step-head"><span class="num">2</span><h3 class="step-title">Fund your wallet with free Base Sepolia practice tokens</h3></div>
+        <p class="muted">Paste the <code>0x…</code> wallet address printed in Step 1 (or run <code>~/.local/bin/timp-open wallet</code>) into both faucets below. Testnet tokens have zero real value; faucets may require a free login or CAPTCHA.</p>
+        <div class="grid-2">
+          <div class="card">
+            <strong>Testnet USDC (pays the enclave)</strong>
+            <p>Select <strong>Base Sepolia</strong> and request 10 USDC.</p>
+            <a href="https://faucet.circle.com/" target="_blank" rel="noreferrer">Circle USDC Faucet &rarr;</a>
+          </div>
+          <div class="card">
+            <strong>Testnet ETH (one-time gas)</strong>
+            <p>~0.005 ETH is plenty to open a channel.</p>
+            <a href="https://portal.cdp.coinbase.com/products/faucet" target="_blank" rel="noreferrer">Coinbase CDP Faucet &rarr;</a><br />
+            <a href="https://www.alchemy.com/faucets/base-sepolia" target="_blank" rel="noreferrer">Alchemy Faucet (alt) &rarr;</a>
+          </div>
+        </div>
+        <p class="muted">Confirm balances arrived: <code>~/.local/bin/timp-open status</code></p>
+      </div>
+
+      <div class="step">
+        <div class="step-head"><span class="num">3</span><h3 class="step-title">Run verified confidential inference</h3></div>
+        <p class="muted">First request takes ~35 seconds to open a 1-hour Base Sepolia payment channel; every reply after that takes ~2–4 seconds.</p>
+        <div class="code-wrap">
+          <div class="code-head">
+            <span>option A · direct one-shot verified prompt</span>
+            <button class="copy-btn" type="button" data-copy>Copy</button>
+          </div>
+          <pre><code>~/.local/bin/timp-open "Explain in one sentence why hardware attestation matters."</code></pre>
+        </div>
+        <div class="code-wrap">
+          <div class="code-head">
+            <span>option B · open-source nanocode terminal agent (macOS arm64)</span>
+            <button class="copy-btn" type="button" data-copy>Copy</button>
+          </div>
+          <pre><code>~/.local/bin/timp-open nc</code></pre>
+        </div>
+        <div class="code-wrap">
+          <div class="code-head">
+            <span>option C · OpenAI-compatible proxy for curl / Python / any client</span>
+            <button class="copy-btn" type="button" data-copy>Copy</button>
+          </div>
+          <pre><code>~/.local/bin/timp-open up
+# Then point any OpenAI client at http://127.0.0.1:8787/v1 (API key: timp-local)</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="verify">
+      <h2>Live H200 Enclave Measurements</h2>
+      <p class="muted">The local proxy pins these exact Intel TDX measurements and refuses to send prompts if the hardware quote or TLS SPKI differs:</p>
+      <table>
+        <tbody>
+          <tr><th>Enclave Endpoint</th><td><code>https://536e8313ae69369f7a81b091726fb51cc9e44172-8788s.dstack-pha1-use1.phala.network</code></td></tr>
+          <tr><th>Model &amp; HF Rev</th><td><code>Qwen/Qwen4-35B-A3B-FP8</code> @ <code>96ea0a8503cae69ab63ba4710bce595e50d2998e</code></td></tr>
+          <tr><th>Model Manifest ID</th><td><code>sha256:f9ea3109d2daa9c4e9d50a9fbf685f18b5b503dbb449958a3ad59d5c91ed1982</code></td></tr>
+          <tr><th>Enclave Meter</th><td><code>0x9355166e067b85b745e66006Ec11B1FBE63e1b7D</code></td></tr>
+          <tr><th>Pinned TLS SPKI</th><td><code>0x636781c7e0f758048db932a0cd74b93761c85d134909338bfbcdba4303b77629</code></td></tr>
+          <tr><th>Intel TDX MRTD</th><td><code>83baf004a06c83f6371d4d9e19c8bb1ead734ba7696e56d6b52271011394a6f24efecc27af3b5c1da41594dbfa706e97</code></td></tr>
+          <tr><th>Intel TDX RTMR3</th><td><code>5d1efa3e2a1d34f2e867c85cb946d20c0b8d7586fa331558274a275e4934970dfe2dc0c2cc5dda3c94ab952aacc46f3b</code></td></tr>
+          <tr><th>Settlement Contract</th><td><a href="https://sepolia.basescan.org/address/0xA54538446Add7a6cCbb62087eA9a433eA712806e" target="_blank" rel="noreferrer"><code>0xA54538446Add7a6cCbb62087eA9a433eA712806e</code></a> (Base Sepolia, chain <code>84532</code>)</td></tr>
+          <tr><th>Testnet USDC</th><td><code>0x036CbD53842c5426634e7929541eC2318f3dCF7e</code></td></tr>
+        </tbody>
+      </table>
+
+      <div class="callout warn">
+        <strong>What confidential hardware guarantees (and doesn't):</strong> Intel TDX + NVIDIA H200 CC encrypts CPU/GPU memory and PCIe traffic against the host operator, and TIMP pins TLS + model weights + signed per-request receipts. Trust still rests on Intel/NVIDIA silicon and the open-source container measurements; metadata (timing, token counts, ciphertext lengths, on-chain payments) is not hidden.
+      </div>
+    </section>
+
+    <section id="faq">
+      <h2>Source &amp; Details</h2>
+      <details>
+        <summary>What gets installed on my machine?</summary>
+        <div>
+          <p>Everything lives in your home directory (no sudo, no FreePi, no Node/npm): <code>~/.timp-open</code> (TIMP Python proxy + DCAP verifier), <code>~/.local/bin/timp-open</code> (launcher), optional <code>~/.local/bin/nc-timp</code> (open-source <a href="https://github.com/TheFreeIntelligenceCompany/nanocode-timp" target="_blank" rel="noreferrer">nanocode-timp</a> fork), and local keys in <code>~/.timp/wallet.key</code> and <code>~/.timp/reader.key</code>.</p>
+        </div>
+      </details>
+      <details>
+        <summary>How do I inspect receipts or reclaim unused testnet USDC?</summary>
+        <div>
+          <p>While <code>timp-open up</code> is running, run <code>~/.local/bin/timp-open proof</code> to view the pinned TLS SPKI, active channel, and latest enclave-signed receipt (note: <code>verified_dcap_v3</code> is the proxy's status code for a verified Intel DCAP TDX v4 quote). Payment channels expire ~1 hour after opening; reclaim unused channel deposits with <code>~/.local/bin/timp-open reclaim</code>.</p>
+        </div>
+      </details>
+    </section>
+
+    <footer>
+      Open-source <a href="https://github.com/TheFreeIntelligenceCompany/nanocode-timp" target="_blank" rel="noreferrer">nanocode-timp</a> &amp; TIMP protocol · Base Sepolia testnet only.
+    </footer>
+  </main>
+
+  <script>
+    document.querySelectorAll("[data-copy]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pre = btn.closest(".code-wrap").querySelector("pre");
+        try {
+          await navigator.clipboard.writeText(pre.innerText.trim());
+          const orig = btn.textContent;
+          btn.textContent = "Copied";
+          setTimeout(() => { btn.textContent = orig; }, 1400);
+        } catch {
+          btn.textContent = "Copy failed";
+          setTimeout(() => { btn.textContent = "Copy"; }, 1800);
+        }
+      });
+    });
+  </script>
+</body>
+</html>
